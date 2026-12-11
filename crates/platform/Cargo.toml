@@ -1,0 +1,65 @@
+[package]
+name = "phoenix-live-platform"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Safe platform layer over native macOS and Windows frameworks used by Phoenix Live (all `unsafe` FFI lives here)."
+publish = false
+
+[lib]
+name = "platform"
+
+[dependencies]
+log = "0.4.35"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+libc = "0.2.191"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-audio-toolbox = "0.3"
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media"] }
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-image = "0.3"
+objc2-core-media = "0.3"
+objc2-core-text = "0.3"
+objc2-core-video = { version = "0.3", features = ["objc2-io-surface", "objc2-metal"] }
+objc2-foundation = "0.3"
+objc2-io-surface = "0.3"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-screen-capture-kit = "0.3"
+objc2-video-toolbox = "0.3"
+objc2-vision = { version = "0.3", features = ["objc2-core-video", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit", "objc2-core-foundation"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+anyhow = "1.0.104"
+parking_lot = "0.13.0"
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }

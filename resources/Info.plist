@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Phoenix Live</string>
+	<key>CFBundleDisplayName</key>
+	<string>Phoenix Live</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.mohamedelbanna.phoenixlive</string>
+	<key>CFBundleExecutable</key>
+	<string>phoenix-live</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.4.0</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Phoenix Live · Based on Midulive by midudev. GPL-3.0.</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.video</string>
+	<key>LSEnvironment</key>
+	<dict>
+		<!-- WebKit uses system malloc in this process (see main.rs). -->
+		<key>Malloc</key>
+		<string>1</string>
+	</dict>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>es</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Phoenix Live uses the camera as a video source for your streams and recordings.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Phoenix Live uses the microphone as an audio source for your streams and recordings.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Phoenix Live captures the screens and windows you add as sources.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Phoenix Live captures system audio to include it in your streams.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Browser sources: overlays over http (e.g. localhost). WebKit only. -->
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

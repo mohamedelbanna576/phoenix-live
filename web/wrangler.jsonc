@@ -1,0 +1,11 @@
+// Phoenix Live static site config for Wrangler.
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "phoenix-live",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": ".",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  }
+}

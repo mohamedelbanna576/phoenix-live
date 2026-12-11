@@ -1,0 +1,5 @@
+/* macOS permission prompts, in English. */
+"NSCameraUsageDescription" = "Phoenix Live uses the camera as a video source for your streams and recordings.";
+"NSMicrophoneUsageDescription" = "Phoenix Live uses the microphone as an audio source for your streams and recordings.";
+"NSScreenCaptureUsageDescription" = "Phoenix Live captures the screens and windows you add as sources.";
+"NSAudioCaptureUsageDescription" = "Phoenix Live captures system audio to include it in your streams.";

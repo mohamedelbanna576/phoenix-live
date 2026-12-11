@@ -1,0 +1,904 @@
+//! Windows BGRA software/CPU compositor for Phoenix Live.
+//!
+//! Renders all scene layers (displays, windows, cameras, videos, images, colors,
+//! text, countdowns, chat feed, featured chat highlight, Twitch alerts) with
+//! crop, contain scaling, opacity, rounded corners, borders, and transitions
+//! into top-down 32-bit BGRA `PixelBuffer` frames for both live preview and H.264 encoding.
+
+use super::sys::PixelBuffer;
+use crate::config::{
+    ChatFeed, ChatHighlight, ChatMessage, ChatOverlayStyle, Countdown, CountdownFont,
+    CountdownWeight, Mask, Scene, Source, SourceKind, TwitchAlert, TwitchAlertEvent,
+    TwitchAlertStyle, contain,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+#[allow(dead_code)]
+pub struct SourceFrame {
+    pub frame: PixelBuffer,
+    pub person: Option<PixelBuffer>,
+}
+
+#[derive(Clone)]
+enum LayerContent {
+    Color(u32),
+    Frame(PixelBuffer),
+}
+
+#[derive(Clone, Copy)]
+struct Shape {
+    radius: f32,
+    border: f32,
+    border_rgb: u32,
+}
+
+#[derive(Clone)]
+pub struct Layer {
+    content: LayerContent,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    opacity: f32,
+    region: [f32; 4],
+    shape: Option<Shape>,
+}
+
+const FULL_REGION: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    Program,
+    Preview(u32, u32),
+}
+
+#[derive(Clone)]
+pub struct MetalResources {
+    pub adapter_name: String,
+}
+
+impl MetalResources {
+    pub fn prepare() -> Option<Self> {
+        let adapter_name = platform::gpu_win::primary_adapter_name()
+            .unwrap_or_else(|| "DirectX / Windows Graphics".to_string());
+        Some(Self { adapter_name })
+    }
+}
+
+pub struct PendingRender {
+    buffer: PixelBuffer,
+    preview: Option<PixelBuffer>,
+}
+
+pub struct TwitchLayers {
+    pub layers: Vec<Layer>,
+    pub preview_only: bool,
+}
+
+pub struct Compositor {
+    metal: MetalResources,
+    canvas: (u32, u32),
+    pub chat_rect: Option<(f32, f32, f32, f32)>,
+    pub native_sizes: HashMap<u64, (f32, f32)>,
+    chat_highlight: Option<Arc<ChatHighlight>>,
+    twitch_alert: Option<Arc<TwitchAlert>>,
+    twitch_layers: Option<TwitchLayers>,
+    feed_messages: Arc<Vec<ChatMessage>>,
+    feed_live: bool,
+    image_cache: HashMap<String, Option<PixelBuffer>>,
+    text_cache: HashMap<(u64, String, u32, u32), Option<PixelBuffer>>,
+    sizes_changed: bool,
+    clock: Instant,
+}
+
+impl Compositor {
+    pub fn new(metal: MetalResources) -> Self {
+        Self {
+            metal,
+            canvas: (1920, 1080),
+            chat_rect: None,
+            native_sizes: HashMap::new(),
+            chat_highlight: None,
+            twitch_alert: None,
+            twitch_layers: None,
+            feed_messages: Arc::new(Vec::new()),
+            feed_live: false,
+            image_cache: HashMap::new(),
+            text_cache: HashMap::new(),
+            sizes_changed: false,
+            clock: Instant::now(),
+        }
+    }
+
+    pub fn renderer(&self) -> super::gpu::Renderer {
+        super::gpu::Renderer::Metal { name: self.metal.adapter_name.clone(), registry_id: 0 }
+    }
+
+    pub fn set_canvas(&mut self, width: u32, height: u32) {
+        self.canvas = (width.max(16) & !1, height.max(16) & !1);
+    }
+
+    pub fn release_unused_pools(&mut self, _program: bool, _preview: bool) {}
+
+    pub fn finish_transition(&self) {}
+
+    pub fn share_images(&mut self, other: &Compositor) {
+        for (k, v) in &other.image_cache {
+            self.image_cache.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
+    pub fn clear_images(&self) {}
+
+    pub fn retain_sources(&mut self, keep: &HashMap<u64, bool>, chat: Option<Arc<ChatHighlight>>) {
+        self.chat_highlight = chat;
+        self.text_cache.retain(|(id, _, _, _), _| keep.get(id).copied().unwrap_or(false));
+    }
+
+    pub fn set_twitch_alert(&mut self, alert: Option<Arc<TwitchAlert>>) {
+        self.twitch_alert = alert;
+    }
+
+    pub fn shows_twitch_alert(&self) -> bool {
+        self.twitch_alert.is_some()
+    }
+
+    pub fn take_twitch_layers(&mut self) -> Option<TwitchLayers> {
+        self.twitch_layers.take()
+    }
+
+    pub fn take_sizes_changed(&mut self) -> bool {
+        std::mem::take(&mut self.sizes_changed)
+    }
+
+    #[cfg(test)]
+    pub fn compose(&mut self, scene: &Scene, frame_for: impl FnMut(usize) -> Option<SourceFrame>) -> Vec<Layer> {
+        self.compose_at(scene, crate::config::now_ms(), frame_for)
+    }
+
+    pub fn compose_at(
+        &mut self,
+        scene: &Scene,
+        now_ms: u64,
+        mut frame_for: impl FnMut(usize) -> Option<SourceFrame>,
+    ) -> Vec<Layer> {
+        self.chat_rect = None;
+        self.twitch_layers = None;
+        let mut layers = Vec::with_capacity(scene.sources.len());
+
+        for (index, source) in scene.sources.iter().enumerate() {
+            if !source.visible || source.w < 1.0 || source.h < 1.0 || source.opacity <= 0.001 {
+                continue;
+            }
+            match &source.kind {
+                SourceKind::Color { rgb } => {
+                    layers.push(Layer {
+                        content: LayerContent::Color(*rgb),
+                        x: source.x,
+                        y: source.y,
+                        w: source.w,
+                        h: source.h,
+                        opacity: source.opacity,
+                        region: FULL_REGION,
+                        shape: shape_for(source, source.w, source.h),
+                    });
+                }
+                SourceKind::Image { path } => {
+                    let buf = self.load_image(path);
+                    if let Some(buf) = buf {
+                        push_fitted(&mut layers, source, buf);
+                    }
+                }
+                SourceKind::Text { text, size, rgb } => {
+                    let key = (source.id, text.clone(), (*size * 10.0) as u32, *rgb);
+                    let buf = self
+                        .text_cache
+                        .entry(key)
+                        .or_insert_with(|| platform::cg::render_text_bgra(text, "Segoe UI", *size, true, *rgb, None))
+                        .clone();
+                    if let Some(buf) = buf {
+                        push_fitted(&mut layers, source, buf);
+                    }
+                }
+                SourceKind::Countdown(countdown) => {
+                    let label = countdown.display_text(now_ms);
+                    let font = countdown_font_name(countdown.style.font);
+                    let bold = matches!(countdown.style.weight, CountdownWeight::Bold | CountdownWeight::Black | CountdownWeight::Semibold);
+                    let size = countdown.style.size.max(16.0);
+                    let key = (source.id, format!("cd:{label}:{font}:{bold}"), (size * 10.0) as u32, countdown.style.rgb);
+                    let buf = self
+                        .text_cache
+                        .entry(key)
+                        .or_insert_with(|| render_countdown_card(&label, font, size, bold, countdown))
+                        .clone();
+                    if let Some(buf) = buf {
+                        self.note_size(source.id, (buf.width() as f32, buf.height() as f32));
+                        push_fitted(&mut layers, source, buf);
+                    }
+                }
+                SourceKind::Chat(style) => {
+                    if let Some(chat) = self.chat_highlight.clone()
+                        && let Some(buf) = render_chat_card(&chat, style, source.w.max(240.0) as u32)
+                    {
+                        let (bw, bh) = (buf.width() as f32, buf.height() as f32);
+                        let ((x, y, w, h), _) = contain((source.x, source.y, source.w, source.h), (bw, bh));
+                        self.chat_rect = Some((x, y, w, h));
+                        layers.push(Layer {
+                            content: LayerContent::Frame(buf),
+                            x,
+                            y,
+                            w,
+                            h,
+                            opacity: source.opacity,
+                            region: FULL_REGION,
+                            shape: None,
+                        });
+                    }
+                }
+                SourceKind::ChatFeed(style) => {
+                    self.note_size(source.id, (source.w, source.h));
+                    if let Some(buf) = render_chat_feed(&self.feed_messages, style, source.w as u32, source.h as u32) {
+                        layers.push(Layer {
+                            content: LayerContent::Frame(buf),
+                            x: source.x,
+                            y: source.y,
+                            w: source.w,
+                            h: source.h,
+                            opacity: source.opacity,
+                            region: FULL_REGION,
+                            shape: None,
+                        });
+                    }
+                }
+                SourceKind::TwitchAlerts(style) => {
+                    if let Some(alert) = self.twitch_alert.clone()
+                        && let Some(buf) = render_twitch_alert(&alert, style, source.w.max(280.0) as u32)
+                    {
+                        let (bw, bh) = (buf.width() as f32, buf.height() as f32);
+                        let ((x, y, w, h), _) = contain((source.x, source.y, source.w, source.h), (bw, bh));
+                        let layer = Layer {
+                            content: LayerContent::Frame(buf),
+                            x,
+                            y,
+                            w,
+                            h,
+                            opacity: source.opacity,
+                            region: FULL_REGION,
+                            shape: None,
+                        };
+                        self.twitch_layers = Some(TwitchLayers { layers: vec![layer], preview_only: alert.test });
+                    }
+                }
+                SourceKind::Display { .. }
+                | SourceKind::Window { .. }
+                | SourceKind::Camera { .. }
+                | SourceKind::Video { .. }
+                | SourceKind::Browser(_) => {
+                    if let Some(sf) = frame_for(index) {
+                        self.note_size(source.id, (sf.frame.width() as f32, sf.frame.height() as f32));
+                        push_fitted(&mut layers, source, sf.frame);
+                    }
+                }
+            }
+        }
+        layers
+    }
+
+    fn note_size(&mut self, id: u64, size: (f32, f32)) {
+        if self.native_sizes.get(&id).copied() != Some(size) {
+            self.native_sizes.insert(id, size);
+            self.sizes_changed = true;
+        }
+    }
+
+    fn load_image(&mut self, path: &str) -> Option<PixelBuffer> {
+        if path.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.image_cache.get(path) {
+            return cached.clone();
+        }
+        let decoded = decode_image_file(path);
+        self.image_cache.insert(path.to_string(), decoded.clone());
+        decoded
+    }
+
+    pub fn waiting_for_images(&self) -> bool {
+        false
+    }
+
+    pub fn has_fresh_images(&self) -> bool {
+        false
+    }
+
+    pub fn set_clock(&mut self, tick: Instant) {
+        self.clock = tick;
+    }
+
+    pub fn animating(&self) -> bool {
+        false
+    }
+
+    pub fn update_feeds(&mut self, messages: &Arc<Vec<ChatMessage>>, live: bool) -> bool {
+        let changed = !Arc::ptr_eq(&self.feed_messages, messages) || self.feed_live != live;
+        self.feed_messages = messages.clone();
+        self.feed_live = live;
+        changed
+    }
+
+    pub fn needs_chat_settle(&self) -> bool {
+        false
+    }
+
+    pub fn render(&mut self, layers: &[Layer], target: Target) -> Option<PixelBuffer> {
+        self.render_frame(layers, target, None).map(|(frame, _)| frame)
+    }
+
+    pub fn render_frame(
+        &mut self,
+        layers: &[Layer],
+        target: Target,
+        preview_size: Option<(u32, u32)>,
+    ) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
+        let pending = self.submit_frame(layers, target, preview_size)?;
+        self.complete_render(pending)
+    }
+
+    pub fn submit_frame(
+        &mut self,
+        layers: &[Layer],
+        target: Target,
+        preview_size: Option<(u32, u32)>,
+    ) -> Option<PendingRender> {
+        let (dw, dh) = match target {
+            Target::Program => self.canvas,
+            Target::Preview(pw, ph) => (pw.max(16) & !1, ph.max(16) & !1),
+        };
+        let buffer = rasterize_layers(layers, self.canvas, (dw, dh))?;
+        let preview = preview_size.and_then(|(pw, ph)| {
+            let pw = (pw.max(16) & !1).min(dw);
+            let ph = (ph.max(16) & !1).min(dh);
+            if pw == dw && ph == dh {
+                Some(buffer.clone())
+            } else {
+                scale_bgra(&buffer, pw as usize, ph as usize)
+            }
+        });
+        Some(PendingRender { buffer, preview })
+    }
+
+    #[cfg(test)]
+    pub fn render_transition(
+        &mut self,
+        first: &[Layer],
+        second: Option<&[Layer]>,
+        opacity: f32,
+        target: Target,
+        preview_size: Option<(u32, u32)>,
+    ) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
+        let pending = self.submit_transition(first, second, opacity, target, preview_size)?;
+        self.complete_render(pending)
+    }
+
+    pub fn submit_transition(
+        &mut self,
+        first: &[Layer],
+        second: Option<&[Layer]>,
+        opacity: f32,
+        target: Target,
+        preview_size: Option<(u32, u32)>,
+    ) -> Option<PendingRender> {
+        let (dw, dh) = match target {
+            Target::Program => self.canvas,
+            Target::Preview(pw, ph) => (pw.max(16) & !1, ph.max(16) & !1),
+        };
+        let a = rasterize_layers(first, self.canvas, (dw, dh))?;
+        let buffer = if let Some(second_layers) = second {
+            let b = rasterize_layers(second_layers, self.canvas, (dw, dh))?;
+            blend_buffers(&a, &b, opacity.clamp(0.0, 1.0))?
+        } else {
+            scale_opacity(&a, opacity.clamp(0.0, 1.0))?
+        };
+        let preview = preview_size.and_then(|(pw, ph)| {
+            let pw = (pw.max(16) & !1).min(dw);
+            let ph = (ph.max(16) & !1).min(dh);
+            scale_bgra(&buffer, pw as usize, ph as usize)
+        });
+        Some(PendingRender { buffer, preview })
+    }
+
+    pub fn complete_render(&mut self, pending: PendingRender) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
+        Some((pending.buffer, pending.preview))
+    }
+
+    pub fn full_layer(&self, frame: PixelBuffer, opacity: f32) -> Layer {
+        Layer {
+            content: LayerContent::Frame(frame),
+            x: 0.0,
+            y: 0.0,
+            w: self.canvas.0 as f32,
+            h: self.canvas.1 as f32,
+            opacity,
+            region: FULL_REGION,
+            shape: None,
+        }
+    }
+
+    pub fn render_preview_from_output(&mut self, output: &PixelBuffer, pw: u32, ph: u32) -> Option<PixelBuffer> {
+        let pw = (pw.max(16) & !1) as usize;
+        let ph = (ph.max(16) & !1) as usize;
+        if output.width() == pw && output.height() == ph {
+            return Some(output.clone());
+        }
+        scale_bgra(output, pw, ph)
+    }
+}
+
+pub fn image_size(path: &str) -> Option<(f32, f32)> {
+    let (w, h) = image::image_dimensions(Path::new(path)).ok()?;
+    (w > 0 && h > 0).then_some((w as f32, h as f32))
+}
+
+#[allow(dead_code)]
+pub fn chat_size(chat: &ChatHighlight, style: &ChatOverlayStyle, max_width: f32) -> Option<(f32, f32)> {
+    let buf = render_chat_card(chat, style, max_width.max(240.0) as u32)?;
+    Some((buf.width() as f32, buf.height() as f32))
+}
+
+pub fn countdown_size(countdown: &Countdown) -> Option<(f32, f32)> {
+    let font = countdown_font_name(countdown.style.font);
+    let bold = matches!(
+        countdown.style.weight,
+        CountdownWeight::Bold | CountdownWeight::Black | CountdownWeight::Semibold
+    );
+    let mut best = (0.0f32, 0.0f32);
+    for label in countdown.layout_texts() {
+        if let Some(buf) = render_countdown_card(&label, font, countdown.style.size.max(16.0), bold, countdown) {
+            best.0 = best.0.max(buf.width() as f32);
+            best.1 = best.1.max(buf.height() as f32);
+        }
+    }
+    (best.0 > 0.0 && best.1 > 0.0).then_some(best)
+}
+
+fn countdown_font_name(font: CountdownFont) -> &'static str {
+    match font {
+        CountdownFont::System => "Segoe UI",
+        CountdownFont::Mono => "Consolas",
+        CountdownFont::Rounded => "Segoe UI",
+        CountdownFont::Serif => "Georgia",
+    }
+}
+
+fn shape_for(source: &Source, w: f32, h: f32) -> Option<Shape> {
+    let radius = match source.effects.mask {
+        Mask::None => 0.0,
+        Mask::Rounded => source.effects.radius.min(w.min(h) * 0.5),
+        Mask::Circle => w.min(h) * 0.5,
+    };
+    if radius <= 0.0 && source.effects.border_width <= 0.0 {
+        return None;
+    }
+    Some(Shape { radius, border: source.effects.border_width, border_rgb: source.effects.border_rgb })
+}
+
+fn push_fitted(layers: &mut Vec<Layer>, source: &Source, buf: PixelBuffer) {
+    let native = (buf.width() as f32, buf.height() as f32);
+    let region = source.crop.uv(native);
+    let vis = source.crop.visible(native);
+    let ((x, y, w, h), _) = contain((source.x, source.y, source.w, source.h), vis);
+    layers.push(Layer {
+        content: LayerContent::Frame(buf),
+        x,
+        y,
+        w,
+        h,
+        opacity: source.opacity,
+        region,
+        shape: shape_for(source, w, h),
+    });
+}
+
+fn decode_image_file(path: &str) -> Option<PixelBuffer> {
+    let img = image::open(Path::new(path)).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut bgra = img.into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2); // RGBA -> BGRA
+    }
+    PixelBuffer::new_bgra(w as usize, h as usize, bgra)
+}
+
+fn render_countdown_card(label: &str, font: &str, size: f32, bold: bool, cd: &Countdown) -> Option<PixelBuffer> {
+    let txt = platform::cg::render_text_bgra(label, font, size, bold, cd.style.rgb, None)?;
+    if !cd.style.background {
+        return Some(txt);
+    }
+    let pad = cd.style.bg_padding.clamp(4.0, 128.0).round() as usize;
+    let w = txt.width() + pad * 2;
+    let h = txt.height() + (pad * 2 / 3) * 2;
+    let mut bg = vec![0u8; w * h * 4];
+    let bg_rgb = cd.style.bg_rgb;
+    let (br, bgc, bb) = (((bg_rgb >> 16) & 0xFF) as u8, ((bg_rgb >> 8) & 0xFF) as u8, (bg_rgb & 0xFF) as u8);
+    let alpha = (cd.style.bg_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let rad = cd.style.bg_radius.min((h as f32) * 0.5);
+    fill_rounded_rect(&mut bg, w, h, bb, bgc, br, alpha, rad);
+    blit_over(&mut bg, w, h, &txt, pad, pad * 2 / 3);
+    PixelBuffer::new_bgra(w, h, bg)
+}
+
+fn render_chat_card(chat: &ChatHighlight, style: &ChatOverlayStyle, max_width: u32) -> Option<PixelBuffer> {
+    let font_size = style.size.clamp(16.0, 64.0);
+    let pad = (font_size * 0.65).round() as usize;
+    let text_w = (max_width as usize).saturating_sub(pad * 2).max(160) as u32;
+    let header = platform::cg::render_text_bgra(&chat.name, "Segoe UI", font_size * 0.85, true, chat.color, Some(text_w))?;
+    let body = platform::cg::render_text_bgra(&chat.text, "Segoe UI", font_size, false, 0xF4F5F8, Some(text_w))?;
+    let gap = (font_size * 0.25).round() as usize;
+    let w = header.width().max(body.width()) + pad * 2;
+    let h = header.height() + gap + body.height() + pad * 2;
+    let mut bg = vec![0u8; w * h * 4];
+    fill_rounded_rect(&mut bg, w, h, 24, 18, 16, 225, 16.0);
+    blit_over(&mut bg, w, h, &header, pad, pad);
+    blit_over(&mut bg, w, h, &body, pad, pad + header.height() + gap);
+    PixelBuffer::new_bgra(w, h, bg)
+}
+
+fn render_chat_feed(messages: &[ChatMessage], style: &ChatFeed, w: u32, h: u32) -> Option<PixelBuffer> {
+    let (w, h) = (w.clamp(64, 3840) as usize, h.clamp(64, 2160) as usize);
+    let mut bg = vec![0u8; w * h * 4];
+    let font_size = style.size.clamp(14.0, 48.0);
+    let pad = 16usize;
+    let max_w = w.saturating_sub(pad * 2).max(80) as u32;
+    let mut y = h.saturating_sub(pad);
+
+    let recent: Vec<String> = if messages.is_empty() {
+        vec!["Phoenix Live: Chat overlay ready".to_string()]
+    } else {
+        messages
+            .iter()
+            .rev()
+            .filter(|m| style.platforms.includes(m.platform))
+            .take(12)
+            .map(|m| format!("{}: {}", m.content.name, m.content.text))
+            .collect()
+    };
+
+    for line in recent {
+        let Some(rendered) = platform::cg::render_text_bgra(&line, countdown_font_name(style.font), font_size, false, style.rgb, Some(max_w)) else {
+            continue;
+        };
+        let card_h = rendered.height() + 12;
+        if y < card_h + pad {
+            break;
+        }
+        y -= card_h;
+        let card_w = (rendered.width() + 20).min(w - pad * 2);
+        let mut card = vec![0u8; card_w * card_h * 4];
+        let (br, bgc, bb) = (((style.bg_rgb >> 16) & 0xFF) as u8, ((style.bg_rgb >> 8) & 0xFF) as u8, (style.bg_rgb & 0xFF) as u8);
+        let alpha = (style.bg_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        fill_rounded_rect(&mut card, card_w, card_h, bb, bgc, br, alpha, style.bg_radius);
+        blit_over(&mut card, card_w, card_h, &rendered, 10, 6);
+        if let Some(cbuf) = PixelBuffer::new_bgra(card_w, card_h, card) {
+            blit_over(&mut bg, w, h, &cbuf, pad, y);
+        }
+        y = y.saturating_sub(style.gap.max(4.0) as usize);
+    }
+    PixelBuffer::new_bgra(w, h, bg)
+}
+
+fn render_twitch_alert(alert: &TwitchAlert, style: &TwitchAlertStyle, max_width: u32) -> Option<PixelBuffer> {
+    let title = match alert.event {
+        TwitchAlertEvent::Subscription | TwitchAlertEvent::Resubscription | TwitchAlertEvent::Gift => {
+            if alert.title.is_empty() { alert.name.clone() } else { format!("{} — {}", alert.name, alert.title) }
+        }
+    };
+    let pad = 20usize;
+    let text_w = (max_width as usize).saturating_sub(pad * 2).max(180) as u32;
+    let rendered = platform::cg::render_text_bgra(&title, countdown_font_name(style.font), style.size.clamp(18.0, 64.0), true, style.rgb, Some(text_w))?;
+    let w = rendered.width() + pad * 2;
+    let h = rendered.height() + pad * 2;
+    let mut bg = vec![0u8; w * h * 4];
+    let (br, bgc, bb) = (((style.bg_rgb >> 16) & 0xFF) as u8, ((style.bg_rgb >> 8) & 0xFF) as u8, (style.bg_rgb & 0xFF) as u8);
+    let alpha = (style.bg_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    fill_rounded_rect(&mut bg, w, h, bb, bgc, br, alpha, 16.0);
+    blit_over(&mut bg, w, h, &rendered, pad, pad);
+    PixelBuffer::new_bgra(w, h, bg)
+}
+
+fn fill_rounded_rect(dst: &mut [u8], w: usize, h: usize, b: u8, g: u8, r: u8, a: u8, radius: f32) {
+    let rad = radius.min(w as f32 * 0.5).min(h as f32 * 0.5);
+    let r2 = rad * rad;
+    for y in 0..h {
+        let dy = if (y as f32) < rad {
+            rad - y as f32
+        } else if (y as f32) > h as f32 - 1.0 - rad {
+            y as f32 - (h as f32 - 1.0 - rad)
+        } else {
+            0.0
+        };
+        let row = y * w * 4;
+        for x in 0..w {
+            let dx = if (x as f32) < rad {
+                rad - x as f32
+            } else if (x as f32) > w as f32 - 1.0 - rad {
+                x as f32 - (w as f32 - 1.0 - rad)
+            } else {
+                0.0
+            };
+            if dx == 0.0 || dy == 0.0 || dx * dx + dy * dy <= r2 {
+                let i = row + x * 4;
+                dst[i] = b;
+                dst[i + 1] = g;
+                dst[i + 2] = r;
+                dst[i + 3] = a;
+            }
+        }
+    }
+}
+
+fn blit_over(dst: &mut [u8], dw: usize, dh: usize, src: &PixelBuffer, ox: usize, oy: usize) {
+    let sw = src.width();
+    let sh = src.height();
+    let sdata = src.bgra();
+    let sstride = src.stride();
+    for y in 0..sh {
+        let dy = oy + y;
+        if dy >= dh {
+            break;
+        }
+        for x in 0..sw {
+            let dx = ox + x;
+            if dx >= dw {
+                break;
+            }
+            let si = y * sstride + x * 4;
+            let sa = sdata[si + 3] as u32;
+            if sa == 0 {
+                continue;
+            }
+            let di = (dy * dw + dx) * 4;
+            if sa == 255 {
+                dst[di..di + 4].copy_from_slice(&sdata[si..si + 4]);
+            } else {
+                let inv = 255 - sa;
+                dst[di] = ((sdata[si] as u32 * sa + dst[di] as u32 * inv + 127) / 255) as u8;
+                dst[di + 1] = ((sdata[si + 1] as u32 * sa + dst[di + 1] as u32 * inv + 127) / 255) as u8;
+                dst[di + 2] = ((sdata[si + 2] as u32 * sa + dst[di + 2] as u32 * inv + 127) / 255) as u8;
+                dst[di + 3] = (sa + (dst[di + 3] as u32 * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+fn rasterize_layers(layers: &[Layer], canvas: (u32, u32), out_size: (u32, u32)) -> Option<PixelBuffer> {
+    let (ow, oh) = (out_size.0 as usize, out_size.1 as usize);
+    let mut dst = vec![0u8; ow * oh * 4];
+    // Opaque black background.
+    for px in dst.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+
+    let sx = ow as f32 / canvas.0.max(1) as f32;
+    let sy = oh as f32 / canvas.1.max(1) as f32;
+
+    for layer in layers {
+        let lx0 = (layer.x * sx).round() as i32;
+        let ly0 = (layer.y * sy).round() as i32;
+        let lw = (layer.w * sx).round() as i32;
+        let lh = (layer.h * sy).round() as i32;
+        if lw <= 0 || lh <= 0 {
+            continue;
+        }
+        let x0 = lx0.max(0) as usize;
+        let y0 = ly0.max(0) as usize;
+        let x1 = (lx0 + lw).min(ow as i32).max(0) as usize;
+        let y1 = (ly0 + lh).min(oh as i32).max(0) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let opacity = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if opacity == 0 {
+            continue;
+        }
+
+        let rad = layer.shape.map(|s| s.radius * sx.min(sy)).unwrap_or(0.0);
+        let border = layer.shape.map(|s| s.border * sx.min(sy)).unwrap_or(0.0);
+        let brgb = layer.shape.map(|s| s.border_rgb).unwrap_or(0);
+        let (br, bg, bb) = (((brgb >> 16) & 0xFF) as u8, ((brgb >> 8) & 0xFF) as u8, (brgb & 0xFF) as u8);
+        let has_shape = rad > 0.5 || border > 0.5;
+        let r_outer = rad.min(lw as f32 * 0.5).min(lh as f32 * 0.5);
+        let r_inner = (r_outer - border).max(0.0);
+
+        match &layer.content {
+            LayerContent::Color(rgb) => {
+                let r = ((*rgb >> 16) & 0xFF) as u8;
+                let g = ((*rgb >> 8) & 0xFF) as u8;
+                let b = (*rgb & 0xFF) as u8;
+                for y in y0..y1 {
+                    let row = y * ow * 4;
+                    for x in x0..x1 {
+                        if has_shape {
+                            let (inside, on_border) = shape_test(
+                                (x as i32 - lx0) as f32,
+                                (y as i32 - ly0) as f32,
+                                lw as f32,
+                                lh as f32,
+                                r_outer,
+                                r_inner,
+                                border,
+                            );
+                            if !inside {
+                                continue;
+                            }
+                            let (pb, pg, pr) = if on_border { (bb, bg, br) } else { (b, g, r) };
+                            blend_pixel(&mut dst[row + x * 4..row + x * 4 + 4], pb, pg, pr, opacity);
+                        } else {
+                            blend_pixel(&mut dst[row + x * 4..row + x * 4 + 4], b, g, r, opacity);
+                        }
+                    }
+                }
+            }
+            LayerContent::Frame(frame) => {
+                let fw = frame.width();
+                let fh = frame.height();
+                let fstride = frame.stride();
+                let fdata = frame.bgra();
+                let [u0, v0, u1, v1] = layer.region;
+                let src_x0 = u0 * fw as f32;
+                let src_y0 = v0 * fh as f32;
+                let src_w = ((u1 - u0) * fw as f32).max(1.0);
+                let src_h = ((v1 - v0) * fh as f32).max(1.0);
+
+                // Precompute x-mapping table for this layer.
+                let mut x_map = Vec::with_capacity(x1 - x0);
+                for x in x0..x1 {
+                    let fx = (x as i32 - lx0) as f32 / lw as f32;
+                    let sx_px = ((src_x0 + fx * src_w) as usize).min(fw - 1);
+                    x_map.push(sx_px * 4);
+                }
+
+                for y in y0..y1 {
+                    let fy = (y as i32 - ly0) as f32 / lh as f32;
+                    let sy_px = ((src_y0 + fy * src_h) as usize).min(fh - 1);
+                    let srow = &fdata[sy_px * fstride..sy_px * fstride + fw * 4];
+                    let drow = &mut dst[y * ow * 4..(y + 1) * ow * 4];
+
+                    if !has_shape && opacity == 255 {
+                        for (i, &soff) in x_map.iter().enumerate() {
+                            let dx = (x0 + i) * 4;
+                            let sa = srow[soff + 3] as u32;
+                            if sa == 255 {
+                                drow[dx..dx + 4].copy_from_slice(&srow[soff..soff + 4]);
+                            } else if sa > 0 {
+                                blend_pixel(&mut drow[dx..dx + 4], srow[soff], srow[soff + 1], srow[soff + 2], sa);
+                            }
+                        }
+                    } else {
+                        for (i, &soff) in x_map.iter().enumerate() {
+                            let x = x0 + i;
+                            let dx = x * 4;
+                            if has_shape {
+                                let (inside, on_border) = shape_test(
+                                    (x as i32 - lx0) as f32,
+                                    (y as i32 - ly0) as f32,
+                                    lw as f32,
+                                    lh as f32,
+                                    r_outer,
+                                    r_inner,
+                                    border,
+                                );
+                                if !inside {
+                                    continue;
+                                }
+                                if on_border {
+                                    blend_pixel(&mut drow[dx..dx + 4], bb, bg, br, opacity);
+                                    continue;
+                                }
+                            }
+                            let sa = (srow[soff + 3] as u32 * opacity + 127) / 255;
+                            if sa > 0 {
+                                blend_pixel(&mut drow[dx..dx + 4], srow[soff], srow[soff + 1], srow[soff + 2], sa);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    PixelBuffer::new_bgra(ow, oh, dst)
+}
+
+#[inline(always)]
+fn shape_test(px: f32, py: f32, w: f32, h: f32, r_outer: f32, r_inner: f32, border: f32) -> (bool, bool) {
+    let dx = (r_outer - px).max(px - (w - 1.0 - r_outer)).max(0.0);
+    let dy = (r_outer - py).max(py - (h - 1.0 - r_outer)).max(0.0);
+    let dist_sq = dx * dx + dy * dy;
+    if r_outer > 0.0 && dist_sq > r_outer * r_outer {
+        return (false, false);
+    }
+    if border <= 0.5 {
+        return (true, false);
+    }
+    if px < border || py < border || px >= w - border || py >= h - border {
+        return (true, true);
+    }
+    if r_inner > 0.0 {
+        let ix = (r_inner - (px - border)).max((px - border) - (w - 2.0 * border - 1.0 - r_inner)).max(0.0);
+        let iy = (r_inner - (py - border)).max((py - border) - (h - 2.0 * border - 1.0 - r_inner)).max(0.0);
+        if ix * ix + iy * iy > r_inner * r_inner {
+            return (true, true);
+        }
+    }
+    (true, false)
+}
+
+#[inline(always)]
+fn blend_pixel(dst: &mut [u8], b: u8, g: u8, r: u8, a: u32) {
+    if a >= 255 {
+        dst[0] = b;
+        dst[1] = g;
+        dst[2] = r;
+        dst[3] = 255;
+    } else {
+        let inv = 255 - a;
+        dst[0] = ((b as u32 * a + dst[0] as u32 * inv + 127) / 255) as u8;
+        dst[1] = ((g as u32 * a + dst[1] as u32 * inv + 127) / 255) as u8;
+        dst[2] = ((r as u32 * a + dst[2] as u32 * inv + 127) / 255) as u8;
+        dst[3] = 255;
+    }
+}
+
+fn scale_bgra(src: &PixelBuffer, dw: usize, dh: usize) -> Option<PixelBuffer> {
+    let sw = src.width();
+    let sh = src.height();
+    let sdata = src.bgra();
+    let sstride = src.stride();
+    let mut dst = vec![0u8; dw * dh * 4];
+    let x_map: Vec<usize> = (0..dw).map(|x| ((x * sw) / dw).min(sw - 1) * 4).collect();
+    for y in 0..dh {
+        let sy = ((y * sh) / dh).min(sh - 1);
+        let srow = &sdata[sy * sstride..sy * sstride + sw * 4];
+        let drow = &mut dst[y * dw * 4..(y + 1) * dw * 4];
+        for (x, &soff) in x_map.iter().enumerate() {
+            let dx = x * 4;
+            drow[dx..dx + 4].copy_from_slice(&srow[soff..soff + 4]);
+        }
+    }
+    PixelBuffer::new_bgra(dw, dh, dst)
+}
+
+fn blend_buffers(a: &PixelBuffer, b: &PixelBuffer, t: f32) -> Option<PixelBuffer> {
+    let (w, h) = (a.width(), a.height());
+    let ad = a.bgra();
+    let bd = b.bgra();
+    let len = (w * h * 4).min(ad.len()).min(bd.len());
+    let alpha = (t * 255.0).round() as u32;
+    let inv = 255 - alpha;
+    let mut out = vec![0u8; len];
+    for i in (0..len).step_by(4) {
+        out[i] = ((ad[i] as u32 * inv + bd[i] as u32 * alpha + 127) / 255) as u8;
+        out[i + 1] = ((ad[i + 1] as u32 * inv + bd[i + 1] as u32 * alpha + 127) / 255) as u8;
+        out[i + 2] = ((ad[i + 2] as u32 * inv + bd[i + 2] as u32 * alpha + 127) / 255) as u8;
+        out[i + 3] = 255;
+    }
+    PixelBuffer::new_bgra(w, h, out)
+}
+
+fn scale_opacity(a: &PixelBuffer, opacity: f32) -> Option<PixelBuffer> {
+    let (w, h) = (a.width(), a.height());
+    let ad = a.bgra();
+    let len = (w * h * 4).min(ad.len());
+    let alpha = (opacity * 255.0).round() as u32;
+    let mut out = vec![0u8; len];
+    for i in (0..len).step_by(4) {
+        out[i] = ((ad[i] as u32 * alpha + 127) / 255) as u8;
+        out[i + 1] = ((ad[i + 1] as u32 * alpha + 127) / 255) as u8;
+        out[i + 2] = ((ad[i + 2] as u32 * alpha + 127) / 255) as u8;
+        out[i + 3] = 255;
+    }
+    PixelBuffer::new_bgra(w, h, out)
+}
