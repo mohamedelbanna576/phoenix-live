@@ -171,10 +171,12 @@ impl ScreenCapture {
                                 .or_else(|| list.first().map(|d| d.id));
                             cached_display = resolved.and_then(|id| list.into_iter().find(|d| d.id == id));
                         }
-                        if let Some(desc) = &cached_display
-                            && let Some(frame) = platform::cg::capture_display(desc, *cursor, max_w, max_h)
-                        {
-                            slot.publish(frame);
+                        if let Some(desc) = &cached_display {
+                            match platform::cg::capture_display_fast(desc, *cursor, max_w, max_h) {
+                                platform::cg::DisplayCapture::Frame(frame) => slot.publish(frame),
+                                platform::cg::DisplayCapture::Unchanged => {}
+                                platform::cg::DisplayCapture::Unavailable => {}
+                            }
                         }
                     }
                     ScreenTarget::Window(hwnd) => {

@@ -1,6 +1,9 @@
 //! Windows BGRA pixel buffer and NV12 conversion helpers (mirrors macOS `cv`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_BUF_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Color matrix for YUV encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,9 +14,12 @@ pub enum ColorMatrix {
 
 #[derive(Debug)]
 pub struct PixelBufferData {
+    pub id: u64,
     pub width: usize,
     pub height: usize,
     pub stride: usize,
+    /// True when every pixel is known to have alpha == 255 (e.g. display/camera frames).
+    pub opaque: bool,
     /// Top-down 32-bit BGRA pixels (length >= height * stride).
     pub bgra: Vec<u8>,
 }
@@ -28,14 +34,25 @@ impl PixelBuffer {
         if width == 0 || height == 0 || bgra.len() < stride.checked_mul(height)? {
             return None;
         }
-        Some(Self(Arc::new(PixelBufferData { width, height, stride, bgra })))
+        let id = NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
+        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: false, bgra })))
+    }
+
+    pub fn new_bgra_opaque(width: usize, height: usize, bgra: Vec<u8>) -> Option<Self> {
+        let stride = width.checked_mul(4)?;
+        if width == 0 || height == 0 || bgra.len() < stride.checked_mul(height)? {
+            return None;
+        }
+        let id = NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
+        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: true, bgra })))
     }
 
     pub fn new_bgra_strided(width: usize, height: usize, stride: usize, bgra: Vec<u8>) -> Option<Self> {
         if width == 0 || height == 0 || stride < width.checked_mul(4)? || bgra.len() < stride.checked_mul(height)? {
             return None;
         }
-        Some(Self(Arc::new(PixelBufferData { width, height, stride, bgra })))
+        let id = NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
+        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: false, bgra })))
     }
 
     pub fn solid(width: usize, height: usize, rgb: u32) -> Option<Self> {
@@ -73,16 +90,34 @@ impl PixelBuffer {
         false
     }
 
+    pub fn id(&self) -> u64 {
+        self.0.id
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        self.0.opaque
+    }
+
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// Convert BGRA frame into BT.709 video-range NV12 (for H.264 Media Foundation encoder).
     pub fn to_nv12(&self, target_w: usize, target_h: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_nv12_into(target_w, target_h, &mut out);
+        out
+    }
+
+    /// Convert BGRA frame into BT.709 video-range NV12, reusing `out` without reallocating.
+    pub fn write_nv12_into(&self, target_w: usize, target_h: usize, out: &mut Vec<u8>) {
         let w = (target_w & !1).max(2);
         let h = (target_h & !1).max(2);
         let y_size = w * h;
-        let mut out = vec![0u8; y_size + y_size / 2];
+        let total = y_size + y_size / 2;
+        if out.len() != total {
+            out.resize(total, 0);
+        }
         let (y_plane, uv_plane) = out.split_at_mut(y_size);
 
         let src_w = self.0.width;
@@ -91,33 +126,39 @@ impl PixelBuffer {
         let src = &self.0.bgra;
 
         if src_w == w && src_h == h {
-            for row in 0..h {
-                let srow = &src[row * src_stride..row * src_stride + w * 4];
-                let yrow = &mut y_plane[row * w..(row + 1) * w];
-                for x in 0..w {
-                    let px = x * 4;
-                    let b = srow[px] as i32;
-                    let g = srow[px + 1] as i32;
-                    let r = srow[px + 2] as i32;
-                    // BT.709 limited-range luma: Y = 16 + (47*R + 157*G + 16*B + 128) >> 8
-                    yrow[x] = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8;
-                }
-            }
-            for row in (0..h).step_by(2) {
-                let s0 = &src[row * src_stride..row * src_stride + w * 4];
-                let s1 = &src[(row + 1) * src_stride..(row + 1) * src_stride + w * 4];
-                let uvrow = &mut uv_plane[(row / 2) * w..(row / 2 + 1) * w];
-                for x in (0..w).step_by(2) {
-                    let p0 = x * 4;
-                    let p1 = p0 + 4;
-                    let b = (s0[p0] as i32 + s0[p1] as i32 + s1[p0] as i32 + s1[p1] as i32 + 2) >> 2;
-                    let g = (s0[p0 + 1] as i32 + s0[p1 + 1] as i32 + s1[p0 + 1] as i32 + s1[p1 + 1] as i32 + 2) >> 2;
-                    let r = (s0[p0 + 2] as i32 + s0[p1 + 2] as i32 + s1[p0 + 2] as i32 + s1[p1 + 2] as i32 + 2) >> 2;
-                    // BT.709 limited-range chroma
-                    let u = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-                    let v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-                    uvrow[x] = u;
-                    uvrow[x + 1] = v;
+            // Process 2 rows at a time to maximize L1 cache locality (read BGRA once for both Y and UV).
+            for pair in 0..(h / 2) {
+                let row0 = pair * 2;
+                let s0 = &src[row0 * src_stride..row0 * src_stride + w * 4];
+                let s1 = &src[(row0 + 1) * src_stride..(row0 + 1) * src_stride + w * 4];
+                let (y0, y1) = y_plane[row0 * w..(row0 + 2) * w].split_at_mut(w);
+                let uv = &mut uv_plane[pair * w..(pair + 1) * w];
+
+                for (col, (((c0, c1), (dy0, dy1)), duv)) in s0
+                    .chunks_exact(8)
+                    .zip(s1.chunks_exact(8))
+                    .zip(y0.chunks_exact_mut(2).zip(y1.chunks_exact_mut(2)))
+                    .zip(uv.chunks_exact_mut(2))
+                    .enumerate()
+                {
+                    let _ = col;
+                    let (b00, g00, r00) = (c0[0] as i32, c0[1] as i32, c0[2] as i32);
+                    let (b01, g01, r01) = (c0[4] as i32, c0[5] as i32, c0[6] as i32);
+                    let (b10, g10, r10) = (c1[0] as i32, c1[1] as i32, c1[2] as i32);
+                    let (b11, g11, r11) = (c1[4] as i32, c1[5] as i32, c1[6] as i32);
+
+                    // BT.709 limited-range luma
+                    dy0[0] = (((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16) as u8;
+                    dy0[1] = (((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16) as u8;
+                    dy1[0] = (((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16) as u8;
+                    dy1[1] = (((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16) as u8;
+
+                    // 2x2 averaged BT.709 limited-range chroma
+                    let b = (b00 + b01 + b10 + b11 + 2) >> 2;
+                    let g = (g00 + g01 + g10 + g11 + 2) >> 2;
+                    let r = (r00 + r01 + r10 + r11 + 2) >> 2;
+                    duv[0] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
+                    duv[1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
                 }
             }
         } else {
@@ -131,7 +172,7 @@ impl PixelBuffer {
                     let b = srow[px] as i32;
                     let g = srow[px + 1] as i32;
                     let r = srow[px + 2] as i32;
-                    yrow[x] = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8;
+                    yrow[x] = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8;
                 }
             }
             for row in (0..h).step_by(2) {
@@ -144,14 +185,11 @@ impl PixelBuffer {
                     let b = srow[px] as i32;
                     let g = srow[px + 1] as i32;
                     let r = srow[px + 2] as i32;
-                    let u = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-                    let v = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-                    uvrow[x] = u;
-                    uvrow[x + 1] = v;
+                    uvrow[x] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
+                    uvrow[x + 1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
                 }
             }
         }
-        out
     }
 }
 

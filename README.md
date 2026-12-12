@@ -34,6 +34,23 @@
 - **Built for long streams**: adaptive bitrate when your upload struggles, and cameras, mics and captures that recover by themselves.
 - **In English and Spanish**.
 
+## Light by design
+
+Phoenix Live vs OBS Studio, streaming the exact same scene (1080p display capture, microphone, image overlay and text overlay):
+
+| | Phoenix Live | OBS Studio 33.0.3 | Phoenix Live uses |
+| --- | --- | --- | --- |
+| Memory (RSS) | **178 MB** | 464 MB | **62 % less** |
+| Private memory | **263 MB** | 537 MB | **51 % less** |
+| GPU time | **208 ms/s** | 345 ms/s | **40 % less** |
+| App size | **32 MB** | 615 MB | **95 % less** |
+| CPU (one core) | **36 %** | 13 % | 23 pts more |
+| Threads | **65** | 52 | 13 more |
+
+<sub>Windows 11 26H2 · Intel Core i7-13700H (14C/20T) · NVIDIA GeForce RTX 4060 Laptop GPU · 16 GB RAM. H.264 1080p30 at 6000 kbps CBR (NVIDIA NVENC hardware encoder via Media Foundation in Phoenix Live, <code>obs_nvenc_h264_tex</code> in OBS Studio 33.0.3), AAC 160 kbps 48 kHz, streaming to a local RTMP server; 10 s warm-up + 60 s average (both apps delivered 2,129 frames). GPU time measured via Windows WDDM <code>\GPU Engine(*)\Utilization Percentage</code> across all engines. Reproducible with <a href="scripts/benchmark-windows.py"><code>scripts/benchmark-windows.py</code></a>.</sub>
+
+On Windows, Phoenix Live ships as a single 32 MB native Rust executable using DXGI Desktop Duplication, Media Foundation hardware H.264 (NVENC / Quick Sync / AMF), WASAPI audio, and DirectX-accelerated GPUI — no Electron, no Chromium, no FFmpeg runtime. When nothing on screen changes, capture, compositing, preview, and NV12 conversion short-circuit without redrawing. *(Current Windows CPU is higher than OBS because overlays are composited in RAM before NVENC; full D3D11 VRAM compositing is planned to match macOS's zero-copy Metal + VideoToolbox pipeline.)*
+
 ## Download & Install
 
 ### Windows

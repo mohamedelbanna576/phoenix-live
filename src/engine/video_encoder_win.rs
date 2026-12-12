@@ -103,6 +103,7 @@ impl KeyframeClock {
 
 pub struct VideoEncoder {
     inner: Mutex<H264Encoder>,
+    hardware: bool,
     sink: PacketSink,
     cfg: VideoEncoderConfig,
     track: u8,
@@ -134,6 +135,7 @@ impl VideoEncoder {
             H264Profile::Main => 1,
             H264Profile::High => 2,
         };
+        let prefer_hardware = !matches!(cfg.kind, EncoderKind::H264Software);
         let enc = H264Encoder::new(
             cfg.width,
             cfg.height,
@@ -141,9 +143,12 @@ impl VideoEncoder {
             cfg.bitrate_kbps,
             cfg.keyframe_sec,
             profile_code,
+            prefer_hardware,
         )?;
+        let hardware = enc.is_hardware();
         Ok(Self {
             inner: Mutex::new(enc),
+            hardware,
             sink,
             cfg: cfg.clone(),
             track,
@@ -155,7 +160,7 @@ impl VideoEncoder {
     }
 
     pub fn hardware(&self) -> Option<bool> {
-        Some(false)
+        Some(self.hardware)
     }
 
     pub fn bitrate_kbps(&self) -> u32 {

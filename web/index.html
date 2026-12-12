@@ -149,42 +149,49 @@
     <section class="perf" id="performance" aria-labelledby="perf-title">
       <div class="perf-copy" data-reveal>
         <h2 id="perf-title" data-i18n="perfTitle">Light by design</h2>
-        <p data-i18n="perfLead">The same scene streaming 1080p30: a 4K screen, a 4K camera, a mic and a web overlay. Video never leaves the GPU, and nothing is redrawn while the picture stays still.</p>
+        <p data-i18n="perfLead">Measured head-to-head streaming the same 1080p30 scene (display capture, microphone, logo and text overlays) to a local RTMP server. Native Rust, DXGI Desktop Duplication, and hardware NVENC — no Electron, no Chromium, no FFmpeg.</p>
         <p class="legend">
           <span class="key key-ml">Phoenix Live</span>
-          <span class="key key-obs">OBS Studio 33</span>
+          <span class="key key-obs">OBS Studio 33.0.3</span>
         </p>
       </div>
       <div class="metrics" data-reveal>
         <div class="metric">
-          <span class="metric-name">CPU</span>
+          <span class="metric-name" data-i18n="memory">Memory (RSS)</span>
           <div class="bars">
-            <div class="b ml" style="--v: 27.3; --max: 37.3"><span>27%</span></div>
-            <div class="b obs" style="--v: 37.3; --max: 37.3"><span>37%</span></div>
+            <div class="b ml" style="--v: 178; --max: 464"><span>178 MB</span></div>
+            <div class="b obs" style="--v: 464; --max: 464"><span>464 MB</span></div>
           </div>
         </div>
         <div class="metric">
-          <span class="metric-name" data-i18n="memory">Memory</span>
+          <span class="metric-name" data-i18n="privateMem">Private RAM</span>
           <div class="bars">
-            <div class="b ml" style="--v: 659; --max: 1579"><span>659 MB</span></div>
-            <div class="b obs" style="--v: 1579; --max: 1579"><span>1,579 MB</span></div>
+            <div class="b ml" style="--v: 263; --max: 537"><span>263 MB</span></div>
+            <div class="b obs" style="--v: 537; --max: 537"><span>537 MB</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="gpu">GPU time</span>
           <div class="bars">
-            <div class="b ml" style="--v: 73; --max: 120"><span>73 ms/s</span></div>
-            <div class="b obs" style="--v: 120; --max: 120"><span>120 ms/s</span></div>
+            <div class="b ml" style="--v: 208; --max: 345"><span>208 ms/s</span></div>
+            <div class="b obs" style="--v: 345; --max: 345"><span>345 ms/s</span></div>
           </div>
         </div>
         <div class="metric">
-          <span class="metric-name" data-i18n="threads">Threads</span>
+          <span class="metric-name" data-i18n="appSize">App size</span>
           <div class="bars">
-            <div class="b ml" style="--v: 46; --max: 131"><span>46</span></div>
-            <div class="b obs" style="--v: 131; --max: 131"><span>131</span></div>
+            <div class="b ml" style="--v: 32; --max: 615"><span>32 MB</span></div>
+            <div class="b obs" style="--v: 615; --max: 615"><span>615 MB</span></div>
           </div>
         </div>
-        <p class="method" data-i18n="method">Measured on an M4 Max, H.264 at 6000 kbps to a local server, average of 60 seconds.</p>
+        <div class="metric">
+          <span class="metric-name">CPU (1 core)</span>
+          <div class="bars">
+            <div class="b ml" style="--v: 36; --max: 36"><span>36%</span></div>
+            <div class="b obs" style="--v: 13; --max: 36"><span>13%</span></div>
+          </div>
+        </div>
+        <p class="method" data-i18n="method">Measured on Windows 11 (Core i7-13700H, RTX 4060 Laptop GPU), H.264 NVENC 1080p30 at 6000 kbps CBR to a local RTMP server, 60-second average (2,129 frames each).</p>
       </div>
     </section>
   </main>

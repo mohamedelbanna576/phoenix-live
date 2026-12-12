@@ -78,6 +78,41 @@ pub struct TwitchLayers {
     pub preview_only: bool,
 }
 
+#[derive(Clone, PartialEq)]
+struct LayerKey {
+    id_or_color: u64,
+    is_color: bool,
+    rect_bits: [u32; 4],
+    opacity_bits: u32,
+    region_bits: [u32; 4],
+    shape_bits: Option<(u32, u32, u32)>,
+}
+
+fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
+    layers
+        .iter()
+        .map(|l| {
+            let (is_color, id_or_color) = match &l.content {
+                LayerContent::Color(rgb) => (true, u64::from(*rgb)),
+                LayerContent::Frame(buf) => (false, buf.id()),
+            };
+            LayerKey {
+                id_or_color,
+                is_color,
+                rect_bits: [l.x.to_bits(), l.y.to_bits(), l.w.to_bits(), l.h.to_bits()],
+                opacity_bits: l.opacity.to_bits(),
+                region_bits: [
+                    l.region[0].to_bits(),
+                    l.region[1].to_bits(),
+                    l.region[2].to_bits(),
+                    l.region[3].to_bits(),
+                ],
+                shape_bits: l.shape.map(|s| (s.radius.to_bits(), s.border.to_bits(), s.border_rgb)),
+            }
+        })
+        .collect()
+}
+
 pub struct Compositor {
     metal: MetalResources,
     canvas: (u32, u32),
@@ -90,6 +125,7 @@ pub struct Compositor {
     feed_live: bool,
     image_cache: HashMap<String, Option<PixelBuffer>>,
     text_cache: HashMap<(u64, String, u32, u32), Option<PixelBuffer>>,
+    last_render: Option<(Vec<LayerKey>, (u32, u32), Option<(u32, u32)>, PixelBuffer, Option<PixelBuffer>)>,
     sizes_changed: bool,
     clock: Instant,
 }
@@ -108,6 +144,7 @@ impl Compositor {
             feed_live: false,
             image_cache: HashMap::new(),
             text_cache: HashMap::new(),
+            last_render: None,
             sizes_changed: false,
             clock: Instant::now(),
         }
@@ -357,16 +394,24 @@ impl Compositor {
             Target::Program => self.canvas,
             Target::Preview(pw, ph) => (pw.max(16) & !1, ph.max(16) & !1),
         };
+        let norm_preview = preview_size.map(|(pw, ph)| ((pw.max(16) & !1).min(dw), (ph.max(16) & !1).min(dh)));
+        let keys = layer_keys(layers);
+        if let Some((prev_keys, prev_size, prev_pv_size, prev_buf, prev_pv)) = &self.last_render
+            && *prev_size == (dw, dh)
+            && *prev_pv_size == norm_preview
+            && *prev_keys == keys
+        {
+            return Some(PendingRender { buffer: prev_buf.clone(), preview: prev_pv.clone() });
+        }
         let buffer = rasterize_layers(layers, self.canvas, (dw, dh))?;
-        let preview = preview_size.and_then(|(pw, ph)| {
-            let pw = (pw.max(16) & !1).min(dw);
-            let ph = (ph.max(16) & !1).min(dh);
+        let preview = norm_preview.and_then(|(pw, ph)| {
             if pw == dw && ph == dh {
                 Some(buffer.clone())
             } else {
                 scale_bgra(&buffer, pw as usize, ph as usize)
             }
         });
+        self.last_render = Some((keys, (dw, dh), norm_preview, buffer.clone(), preview.clone()));
         Some(PendingRender { buffer, preview })
     }
 
@@ -675,16 +720,41 @@ fn blit_over(dst: &mut [u8], dw: usize, dh: usize, src: &PixelBuffer, ox: usize,
 
 fn rasterize_layers(layers: &[Layer], canvas: (u32, u32), out_size: (u32, u32)) -> Option<PixelBuffer> {
     let (ow, oh) = (out_size.0 as usize, out_size.1 as usize);
-    let mut dst = vec![0u8; ow * oh * 4];
-    // Opaque black background.
-    for px in dst.chunks_exact_mut(4) {
-        px[3] = 255;
-    }
-
     let sx = ow as f32 / canvas.0.max(1) as f32;
     let sy = oh as f32 / canvas.1.max(1) as f32;
 
-    for layer in layers {
+    // Fast path: when layer 0 is an opaque full-frame 1:1 buffer (e.g. Display capture at canvas size),
+    // skip zero-fill + opaque-black fill + per-pixel alpha check and memcpy it straight in!
+    let mut start_ix = 0usize;
+    let mut dst = if let Some(first) = layers.first()
+        && let LayerContent::Frame(frame) = &first.content
+        && frame.is_opaque()
+        && first.opacity >= 0.999
+        && first.shape.is_none()
+        && first.region == FULL_REGION
+        && (first.x * sx).round() as i32 == 0
+        && (first.y * sy).round() as i32 == 0
+        && (first.w * sx).round() as usize == ow
+        && (first.h * sy).round() as usize == oh
+        && frame.width() == ow
+        && frame.height() == oh
+        && frame.stride() == ow * 4
+    {
+        if layers.len() == 1 {
+            return Some(frame.clone());
+        }
+        start_ix = 1;
+        frame.bgra()[..ow * oh * 4].to_vec()
+    } else {
+        let mut buf = vec![0u8; ow * oh * 4];
+        // Opaque black background (u32 fill auto-vectorizes cleanly).
+        for px in buf.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        buf
+    };
+
+    for layer in &layers[start_ix..] {
         let lx0 = (layer.x * sx).round() as i32;
         let ly0 = (layer.y * sy).round() as i32;
         let lw = (layer.w * sx).round() as i32;

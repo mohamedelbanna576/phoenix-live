@@ -3,14 +3,26 @@
 use super::cv::PixelBuffer;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Texture2D,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
+    IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+};
+use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DISPLAY_DEVICEW, DT_CALCRECT,
     DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EnumDisplayDevicesW,
     EnumDisplayMonitors, FF_DONTCARE, FONT_CHARSET, FW_BOLD, FW_NORMAL, GetDC, GetMonitorInfoW,
-    HALFTONE, HDC, HMONITOR, MONITORINFOEXW, OUT_TT_PRECIS, ReleaseDC, SRCCOPY, SelectObject,
+    HALFTONE, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW, OUT_TT_PRECIS, ReleaseDC, SRCCOPY, SelectObject,
     SetBkColor, SetBkMode, SetStretchBltMode, SetTextColor, StretchBlt, TRANSPARENT,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
@@ -22,7 +34,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, ICONINFO,
     IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
 
 #[derive(Clone, Debug)]
 pub struct DisplayDesc {
@@ -225,7 +236,246 @@ unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-/// Captures a Windows display region as a top-down 32-bit BGRA `PixelBuffer` (optionally scaling down).
+struct CachedDib {
+    mem_dc: HDC,
+    hbmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+
+impl Drop for CachedDib {
+    fn drop(&mut self) {
+        // SAFETY: Releases GDI objects created by `CachedDib::ensure`.
+        unsafe {
+            SelectObject(self.mem_dc, self.old);
+            let _ = DeleteObject(self.hbmp.into());
+            let _ = DeleteDC(self.mem_dc);
+        }
+    }
+}
+
+/// Outcome of a DXGI Desktop Duplication display capture attempt.
+pub enum DisplayCapture {
+    /// A brand-new desktop frame was acquired from DWM's GPU swapchain.
+    Frame(PixelBuffer),
+    /// The desktop has not changed since the previous frame (zero CPU work done).
+    Unchanged,
+    /// DXGI Desktop Duplication is unavailable for this display; fall back to GDI.
+    Unavailable,
+}
+
+struct DxgiDuplicator {
+    device_name: String,
+    _device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    dupl: IDXGIOutputDuplication,
+    staging: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    has_frame: bool,
+}
+
+impl DxgiDuplicator {
+    fn open(target_device: &str) -> Option<Self> {
+        // SAFETY: Enumerates DXGI adapters/outputs and creates a D3D11 device + OutputDuplication on the matching display.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+            let mut ai = 0u32;
+            while let Ok(adapter1) = factory.EnumAdapters1(ai) {
+                ai += 1;
+                let mut oi = 0u32;
+                while let Ok(output) = adapter1.EnumOutputs(oi) {
+                    oi += 1;
+                    let Ok(desc) = output.GetDesc() else { continue };
+                    let name = wide_to_string(&desc.DeviceName);
+                    if !name.eq_ignore_ascii_case(target_device) {
+                        continue;
+                    }
+                    let Ok(output1) = output.cast::<IDXGIOutput1>() else {
+                        return None;
+                    };
+                    let Ok(adapter) = adapter1.cast::<IDXGIAdapter>() else {
+                        return None;
+                    };
+                    let levels = [D3D_FEATURE_LEVEL_11_0];
+                    let mut device: Option<ID3D11Device> = None;
+                    let mut ctx: Option<ID3D11DeviceContext> = None;
+                    if D3D11CreateDevice(
+                        &adapter,
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        HMODULE::default(),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        Some(&levels),
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        Some(&mut ctx),
+                    )
+                    .is_err()
+                    {
+                        return None;
+                    }
+                    let (Some(device), Some(ctx)) = (device, ctx) else {
+                        return None;
+                    };
+                    let Ok(dupl) = output1.DuplicateOutput(&device) else {
+                        return None;
+                    };
+                    let r = desc.DesktopCoordinates;
+                    let width = (r.right - r.left).max(1) as u32;
+                    let height = (r.bottom - r.top).max(1) as u32;
+                    let tex_desc = D3D11_TEXTURE2D_DESC {
+                        Width: width,
+                        Height: height,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                    };
+                    let mut staging: Option<ID3D11Texture2D> = None;
+                    if device.CreateTexture2D(&tex_desc, None, Some(&mut staging)).is_err() {
+                        return None;
+                    }
+                    let staging = staging?;
+                    log::info!("DXGI Desktop Duplication active for {name} ({width}x{height})");
+                    return Some(Self {
+                        device_name: name,
+                        _device: device,
+                        ctx,
+                        dupl,
+                        staging,
+                        width,
+                        height,
+                        has_frame: false,
+                    });
+                }
+            }
+            None
+        }
+    }
+
+    fn capture(&mut self, max_w: u32, max_h: u32) -> Result<DisplayCapture, ()> {
+        // SAFETY: Acquires a frame from IDXGIOutputDuplication, copies to CPU-readable staging texture, and releases frame.
+        unsafe {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res: Option<IDXGIResource> = None;
+            // First acquisition waits briefly (50ms) to get an initial image; subsequent polls use 0ms timeout.
+            let timeout_ms = if self.has_frame { 0 } else { 50 };
+            match self.dupl.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    return Ok(if self.has_frame { DisplayCapture::Unchanged } else { DisplayCapture::Unavailable });
+                }
+                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err(()),
+                Err(_) => return Err(()),
+            }
+
+            let out = (|| -> Option<DisplayCapture> {
+                // If only mouse pointer metadata updated without any desktop pixels yet, skip when we already have a frame.
+                if info.LastPresentTime == 0 && self.has_frame {
+                    return Some(DisplayCapture::Unchanged);
+                }
+                let tex: ID3D11Texture2D = res?.cast().ok()?;
+                self.ctx.CopyResource(&self.staging, &tex);
+
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+                let (w, h) = (self.width as usize, self.height as usize);
+                let (dst_w, dst_h) = fit_dimensions(self.width, self.height, max_w.max(64), max_h.max(64));
+                let (dw, dh) = (dst_w as usize, dst_h as usize);
+                let row_pitch = mapped.RowPitch as usize;
+                let base = mapped.pData.cast::<u8>();
+
+                let buf = if !base.is_null() && row_pitch >= w * 4 {
+                    let mut pixels = vec![0u8; dw * dh * 4];
+                    if dw == w && dh == h {
+                        for y in 0..h {
+                            let srow = std::slice::from_raw_parts(base.add(y * row_pitch).cast::<u32>(), w);
+                            let drow = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().add(y * w * 4).cast::<u32>(), w);
+                            for (d, &s) in drow.iter_mut().zip(srow.iter()) {
+                                *d = s | 0xFF00_0000;
+                            }
+                        }
+                    } else {
+                        for y in 0..dh {
+                            let sy = (y * h / dh).min(h - 1);
+                            let srow = std::slice::from_raw_parts(base.add(sy * row_pitch).cast::<u32>(), w);
+                            let drow = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().add(y * dw * 4).cast::<u32>(), dw);
+                            for (x, d) in drow.iter_mut().enumerate() {
+                                let sx = (x * w / dw).min(w - 1);
+                                *d = srow[sx] | 0xFF00_0000;
+                            }
+                        }
+                    }
+                    self.has_frame = true;
+                    PixelBuffer::new_bgra_opaque(dw, dh, pixels).map(DisplayCapture::Frame)
+                } else {
+                    None
+                };
+                self.ctx.Unmap(&self.staging, 0);
+                buf
+            })();
+
+            let _ = self.dupl.ReleaseFrame();
+            Ok(out.unwrap_or(DisplayCapture::Unchanged))
+        }
+    }
+}
+
+thread_local! {
+    static DISPLAY_DIB: std::cell::RefCell<Option<CachedDib>> = const { std::cell::RefCell::new(None) };
+    static DISPLAY_DXGI: std::cell::RefCell<Option<DxgiDuplicator>> = const { std::cell::RefCell::new(None) };
+    static DXGI_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fast display capture using DXGI Desktop Duplication (DWM GPU swapchain) with automatic GDI fallback.
+pub fn capture_display_fast(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
+    if !DXGI_DISABLED.with(std::cell::Cell::get) {
+        let res = DISPLAY_DXGI.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let needs_open = slot.as_ref().is_none_or(|d| {
+                !d.device_name.eq_ignore_ascii_case(&display.uuid)
+                    || d.width != display.width
+                    || d.height != display.height
+            });
+            if needs_open {
+                *slot = DxgiDuplicator::open(&display.uuid);
+                if slot.is_none() {
+                    return None;
+                }
+            }
+            match slot.as_mut()?.capture(max_w, max_h) {
+                Ok(outcome) => Some(outcome),
+                Err(()) => {
+                    // Access lost (display mode change / UAC): drop and recreate next tick.
+                    *slot = None;
+                    Some(DisplayCapture::Unavailable)
+                }
+            }
+        });
+        match res {
+            Some(DisplayCapture::Frame(f)) => return DisplayCapture::Frame(f),
+            Some(DisplayCapture::Unchanged) => return DisplayCapture::Unchanged,
+            Some(DisplayCapture::Unavailable) => {}
+            None => {
+                log::warn!("DXGI Desktop Duplication unavailable for {}; using GDI capture fallback", display.uuid);
+                DXGI_DISABLED.with(|c| c.set(true));
+            }
+        }
+    }
+    match capture_display(display, cursor, max_w, max_h) {
+        Some(f) => DisplayCapture::Frame(f),
+        None => DisplayCapture::Unavailable,
+    }
+}
+
+/// Captures a Windows display region as a top-down 32-bit BGRA `PixelBuffer` (reusing a cached GDI DIBSection).
 pub fn capture_display(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> Option<PixelBuffer> {
     let src_w = display.width as i32;
     let src_h = display.height as i32;
@@ -235,65 +485,82 @@ pub fn capture_display(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u
     let (dst_w, dst_h) = fit_dimensions(display.width, display.height, max_w.max(64), max_h.max(64));
     let (dw, dh) = (dst_w as i32, dst_h as i32);
 
-    // SAFETY: Standard GDI DIBSection + BitBlt/StretchBlt; every GDI resource is released before return.
-    unsafe {
-        let screen_dc = GetDC(None);
-        if screen_dc.is_invalid() {
-            return None;
-        }
-        let mem_dc = CreateCompatibleDC(Some(screen_dc));
-        if mem_dc.is_invalid() {
-            let _ = ReleaseDC(None, screen_dc);
-            return None;
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: dw,
-                biHeight: -dh, // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(None, screen_dc);
-            return None;
-        };
-        let old = SelectObject(mem_dc, hbmp.into());
-        let ok = if dw == src_w && dh == src_h {
-            BitBlt(mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, SRCCOPY).is_ok()
-        } else {
-            SetStretchBltMode(mem_dc, HALFTONE);
-            StretchBlt(mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, src_w, src_h, SRCCOPY).as_bool()
-        };
-
-        if ok && cursor {
-            draw_cursor_on_dc(mem_dc, display.x, display.y, src_w, src_h, dw, dh);
-        }
-
-        let mut buf = None;
-        if ok && !bits.is_null() {
-            let len = (dst_w as usize) * (dst_h as usize) * 4;
-            let mut pixels = vec![0u8; len];
-            std::ptr::copy_nonoverlapping(bits.cast::<u8>(), pixels.as_mut_ptr(), len);
-            // GDI BitBlt leaves alpha channel 0: force opaque 255.
-            for px in pixels.chunks_exact_mut(4) {
-                px[3] = 255;
+    DISPLAY_DIB.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        // SAFETY: Standard GDI DIBSection + BitBlt/StretchBlt; screen DC is released every call,
+        // while the matching-size memory DC + DIBSection are reused across frames and freed on Drop.
+        unsafe {
+            let screen_dc = GetDC(None);
+            if screen_dc.is_invalid() {
+                return None;
             }
-            buf = PixelBuffer::new_bgra(dst_w as usize, dst_h as usize, pixels);
-        }
+            let needs_new = slot.as_ref().is_none_or(|c| c.w != dw || c.h != dh);
+            if needs_new {
+                *slot = None;
+                let mem_dc = CreateCompatibleDC(Some(screen_dc));
+                if mem_dc.is_invalid() {
+                    let _ = ReleaseDC(None, screen_dc);
+                    return None;
+                }
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: dw,
+                        biHeight: -dh, // top-down DIB
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                    let _ = DeleteDC(mem_dc);
+                    let _ = ReleaseDC(None, screen_dc);
+                    return None;
+                };
+                if bits.is_null() {
+                    let _ = DeleteObject(hbmp.into());
+                    let _ = DeleteDC(mem_dc);
+                    let _ = ReleaseDC(None, screen_dc);
+                    return None;
+                }
+                let old = SelectObject(mem_dc, hbmp.into());
+                *slot = Some(CachedDib { mem_dc, hbmp, old, bits: bits.cast::<u8>(), w: dw, h: dh });
+            }
 
-        SelectObject(mem_dc, old);
-        let _ = DeleteObject(hbmp.into());
-        let _ = DeleteDC(mem_dc);
-        let _ = ReleaseDC(None, screen_dc);
-        buf
-    }
+            let cache = slot.as_ref()?;
+            let ok = if dw == src_w && dh == src_h {
+                BitBlt(cache.mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, SRCCOPY).is_ok()
+            } else {
+                SetStretchBltMode(cache.mem_dc, HALFTONE);
+                StretchBlt(cache.mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, src_w, src_h, SRCCOPY).as_bool()
+            };
+
+            if ok && cursor {
+                draw_cursor_on_dc(cache.mem_dc, display.x, display.y, src_w, src_h, dw, dh);
+            }
+
+            let buf = if ok {
+                let px_count = (dst_w as usize) * (dst_h as usize);
+                let len = px_count * 4;
+                let mut pixels = vec![0u8; len];
+                // Copy and force opaque alpha (0xFF00_0000) in u32 words (auto-vectorizes to AVX2).
+                let src_u32 = std::slice::from_raw_parts(cache.bits.cast::<u32>(), px_count);
+                let dst_u32 = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u32>(), px_count);
+                for (d, &s) in dst_u32.iter_mut().zip(src_u32.iter()) {
+                    *d = s | 0xFF00_0000;
+                }
+                PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels)
+            } else {
+                None
+            };
+
+            let _ = ReleaseDC(None, screen_dc);
+            buf
+        }
+    })
 }
 
 unsafe fn draw_cursor_on_dc(dc: HDC, ox: i32, oy: i32, src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) {
