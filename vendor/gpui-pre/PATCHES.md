@@ -1,4 +1,4 @@
-﻿# gpui-pre 0.3.12 parcheado
+# gpui-pre 0.3.12 parcheado
 
 Copia de `gpui-pre` 0.3.12 (crates.io) con dos cambios de rendimiento. SÃ³lo incluye lo
 necesario para compilar la librerÃ­a (sin ejemplos, tests ni benchmarks). Archivos tocados:
@@ -46,6 +46,14 @@ Ahora:
 Lo comprueban los tests `live_tick_only_rebuilds_the_live_stats` (sÃ³lo se rehacen las
 columnas que cambian) y `a_reused_dock_column_keeps_its_clicks` (una columna reutilizada
 mientras se rehace el panel sigue recibiendo clics y abre su menÃº).
+
+## 3. Window control hitboxes in cached views (`window.rs`)
+
+`PaintIndex` and `Window::reuse_paint` now preserve `window_control_hitboxes`
+(`Drag`, `Min`, `Max`, `Close`) when reusing cached views such as the title bar
+(they are pushed during `Interactivity::paint`). On Windows,
+`on_hit_test_window_control` also evaluates the live cursor position so `WM_NCHITTEST`
+(window dragging, minimize, maximize, and close) responds immediately without 1-frame lag.
 
 ## Al actualizar gpui-kit
 

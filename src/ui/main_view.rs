@@ -1722,11 +1722,22 @@ impl Shell {
         let engine = self.shutdown(cx);
         window.close_all_dialogs(cx);
         cx.notify();
-        let stopped = cx.background_spawn(async move { engine.wait_for_outputs() });
+        let stopped = cx.background_spawn(async move {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                engine.wait_for_outputs();
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(Duration::from_secs(4));
+        });
         window
             .spawn(cx, async move |cx| {
                 stopped.await;
-                cx.update(|window, _| window.remove_window()).ok();
+                cx.update(|window, cx| {
+                    window.remove_window();
+                    cx.quit();
+                })
+                .ok();
             })
             .detach();
     }
@@ -2001,10 +2012,10 @@ impl TopBar {
 }
 
 /// Que un clic en un control de la barra superior no llegue a la propia barra:
-/// su `on_double_click` maximiza la ventana, y dos clics seguidos en un botón
-/// (p. ej. «Horizontal») no deben hacerlo.
+/// bloquea el hit-test de arrastre (`HTCAPTION` en Windows) y evita que dos clics
+/// seguidos en un botón maximicen la ventana.
 fn own_clicks<E: InteractiveElement>(el: E) -> E {
-    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    el.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 impl Render for TopBar {
@@ -2032,7 +2043,7 @@ impl Render for TopBar {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
-            .child(
+            .child(own_clicks(
                 h_flex()
                     .id("brand-about")
                     .gap_2()
@@ -2043,12 +2054,12 @@ impl Render for TopBar {
                     .child(div().font_bold().text_sm().child("Phoenix Live"))
                     .child(div().text_color(theme.muted_foreground).text_xs().child("/"))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(m.config.active_scene().name.clone())),
-            )
+            ))
             .child(
                 h_flex()
                     .gap_2()
                     .pr_3()
-                    .children(super::update::button(&m.updater, m.is_live(), cx))
+                    .children(super::update::button(&m.updater, m.is_live(), cx).map(|el| own_clicks(div().child(el))))
                     .when(stats.streaming, |el| {
                         el.child(badge(trf!("EN VIVO  {}", "LIVE  {}", format_clock(stats.stream_secs)), palette::live()))
                     })

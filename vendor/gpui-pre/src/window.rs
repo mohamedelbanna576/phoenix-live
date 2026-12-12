@@ -1,4 +1,4 @@
-﻿// Modificado por Phoenix Live: ver PATCHES.md en la raÃ­z de este crate.
+// Modificado por Phoenix Live: ver PATCHES.md en la raÃ­z de este crate.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1144,6 +1144,7 @@ impl FrameIndex for PaintIndex {
             self.mouse_listeners_index,
             self.input_handlers_index,
             self.cursor_styles_index,
+            self.window_control_hitboxes_index,
             self.accessed_element_states_index,
             self.tab_handle_index,
         ]
@@ -1162,6 +1163,11 @@ impl FrameIndex for PaintIndex {
             mouse_listeners_index: at(self.mouse_listeners_index, old.mouse_listeners_index, new.mouse_listeners_index),
             input_handlers_index: at(self.input_handlers_index, old.input_handlers_index, new.input_handlers_index),
             cursor_styles_index: at(self.cursor_styles_index, old.cursor_styles_index, new.cursor_styles_index),
+            window_control_hitboxes_index: at(
+                self.window_control_hitboxes_index,
+                old.window_control_hitboxes_index,
+                new.window_control_hitboxes_index,
+            ),
             accessed_element_states_index: at(
                 self.accessed_element_states_index,
                 old.accessed_element_states_index,
@@ -1181,6 +1187,7 @@ pub(crate) struct PaintIndex {
     mouse_listeners_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
+    window_control_hitboxes_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
@@ -2360,8 +2367,19 @@ impl Window {
             Box::new(move || {
                 handle
                     .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
+                        // Phoenix Live: on Windows, WM_NCHITTEST arrives before WM_MOUSEMOVE,
+                        // so hit-test the live cursor position directly instead of the previous frame's
+                        // mouse_hit_test, and check frontmost window control areas first.
+                        let live_hit_test;
+                        let hit_test = if cfg!(all(target_os = "windows", not(test))) {
+                            let pos = window.platform_window.mouse_position();
+                            live_hit_test = window.rendered_frame.hit_test(pos);
+                            &live_hit_test
+                        } else {
+                            &window.mouse_hit_test
+                        };
+                        for (area, hitbox) in window.rendered_frame.window_control_hitboxes.iter().rev() {
+                            if hit_test.ids.contains(&hitbox.id) {
                                 return Some(*area);
                             }
                         }
@@ -4466,6 +4484,7 @@ impl Window {
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
+            window_control_hitboxes_index: self.next_frame.window_control_hitboxes.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
@@ -4485,6 +4504,13 @@ impl Window {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
+                .iter()
+                .cloned(),
+        );
+        // Phoenix Live: preserve window control hitboxes (Drag/Min/Max/Close) when reusing a cached view.
+        self.next_frame.window_control_hitboxes.extend(
+            self.rendered_frame.window_control_hitboxes
+                [range.start.window_control_hitboxes_index..range.end.window_control_hitboxes_index]
                 .iter()
                 .cloned(),
         );
