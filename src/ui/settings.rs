@@ -111,7 +111,13 @@ fn section_lead(ix: usize) -> &'static str {
         0 => tr("Adónde va el directo y con qué clave.", "Where your stream goes, and with which key."),
         1 => tr("Cómo se codifican el vídeo y el audio de la emisión.", "How the stream's video and audio are encoded."),
         2 => tr("Resolución, fotogramas y lienzo vertical.", "Resolution, frame rate and the vertical canvas."),
-        3 => tr("Micrófono y sonido del Mac.", "Microphone and Mac sound."),
+        3 => {
+            if cfg!(target_os = "macos") {
+                tr("Micrófono y sonido del Mac.", "Microphone and Mac sound.")
+            } else {
+                tr("Micrófono y audio del sistema.", "Microphone and system audio.")
+            }
+        }
         4 => tr("Dónde y con qué calidad se guardan las grabaciones.", "Where recordings go, and at what quality."),
         _ => tr("Idioma, notificaciones y botones del ratón.", "Language, notifications and mouse buttons."),
     }
@@ -797,10 +803,17 @@ impl SettingsView {
                     cx,
                 )
                 .child(footnote(
-                    tr(
-                        "Las claves se guardan sólo en este Mac (archivo con permisos 600).",
-                        "Keys are stored only on this Mac (file with 600 permissions).",
-                    ),
+                    if cfg!(target_os = "macos") {
+                        tr(
+                            "Las claves se guardan sólo en este Mac (archivo con permisos 600).",
+                            "Keys are stored only on this Mac (file with 600 permissions).",
+                        )
+                    } else {
+                        tr(
+                            "Las claves se guardan localmente sólo en este equipo.",
+                            "Keys are stored locally on this PC only.",
+                        )
+                    },
                     cx,
                 )),
             )
@@ -1290,13 +1303,24 @@ impl SettingsView {
                 cx,
             ))
             .child(group(
-                tr("Sonido del Mac", "Mac sound"),
+                if cfg!(target_os = "macos") {
+                    tr("Sonido del Mac", "Mac sound")
+                } else {
+                    tr("Sonido del sistema", "System sound")
+                },
                 [row(
                     tr("Audio del sistema", "System audio"),
-                    Some(tr(
-                        "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Phoenix Live se excluye.",
-                        "Captures what plays on the Mac (needs the screen recording permission). Phoenix Live's own audio is left out.",
-                    )),
+                    Some(if cfg!(target_os = "macos") {
+                        tr(
+                            "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Phoenix Live se excluye.",
+                            "Captures what plays on the Mac (needs the screen recording permission). Phoenix Live's own audio is left out.",
+                        )
+                    } else {
+                        tr(
+                            "Captura el audio de escritorio de Windows mediante bucle local (WASAPI).",
+                            "Captures Windows desktop audio via local WASAPI loopback.",
+                        )
+                    }),
                     Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
                         m.config.audio.system_enabled = *on;
                         m.audio_changed(cx);
@@ -1338,9 +1362,18 @@ impl SettingsView {
                 .detach();
             },
         ));
-        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(tr("Abrir en Finder", "Open in Finder")).on_click(
-            on(&main, |m, _: &ClickEvent, _, cx| cx.open_with_system(std::path::Path::new(&m.config.output.record_dir))),
-        );
+        let reveal = Button::new("reveal-dir")
+            .ghost()
+            .small()
+            .icon(IconName::FolderOpen)
+            .tooltip(if cfg!(target_os = "macos") {
+                tr("Abrir en Finder", "Open in Finder")
+            } else {
+                tr("Abrir en el Explorador", "Open in File Explorer")
+            })
+            .on_click(
+                on(&main, |m, _: &ClickEvent, _, cx| cx.open_with_system(std::path::Path::new(&m.config.output.record_dir))),
+            );
         let app: &App = cx;
         let codec_name = match codec {
             RecordCodec::Hevc => "HEVC",
@@ -1508,42 +1541,39 @@ impl SettingsView {
         let languages = crate::i18n::Language::ALL.iter().map(|l| (l.label().to_string(), *l)).collect();
         let hide_notifications = m.config.hide_notifications;
         let check_updates = m.config.check_updates;
+        let mut app_rows = vec![row(
+            tr("Idioma", "Language"),
+            None,
+            choice("language", main, languages, language, false, |m, l, cx| m.set_language(l, cx)),
+            cx,
+        )];
+        if cfg!(target_os = "macos") {
+            app_rows.push(row(
+                tr("Ocultar las notificaciones", "Hide notifications"),
+                Some(tr(
+                    "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
+                    "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
+                )),
+                Switch::new("hide-notifications")
+                    .checked(hide_notifications)
+                    .on_change(on(main, |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx))),
+                cx,
+            ));
+        }
+        app_rows.push(row(
+            tr("Buscar actualizaciones", "Check for updates"),
+            Some(tr(
+                "Al abrir la app y cada 6 horas. Si hay una versión nueva, sale un botón para instalarla arriba a la derecha; nunca se instala sola.",
+                "When the app opens and every 6 hours. If there's a new version, a button to install it shows up at the top right; it never installs on its own.",
+            )),
+            Switch::new("check-updates")
+                .checked(check_updates)
+                .on_change(on(main, |m, on: &bool, _, cx| m.set_check_updates(*on, cx))),
+            cx,
+        ));
         v_flex()
             .gap_6()
-            .child(group(
-                tr("Aplicación", "App"),
-                [
-                    row(
-                        tr("Idioma", "Language"),
-                        None,
-                        choice("language", main, languages, language, false, |m, l, cx| m.set_language(l, cx)),
-                        cx,
-                    ),
-                    row(
-                        tr("Ocultar las notificaciones", "Hide notifications"),
-                        Some(tr(
-                            "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
-                            "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
-                        )),
-                        Switch::new("hide-notifications")
-                            .checked(hide_notifications)
-                            .on_change(on(main, |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx))),
-                        cx,
-                    ),
-                    row(
-                        tr("Buscar actualizaciones", "Check for updates"),
-                        Some(tr(
-                            "Al abrir la app y cada 6 horas. Si hay una versión nueva, sale un botón para instalarla arriba a la derecha; nunca se instala sola.",
-                            "When the app opens and every 6 hours. If there's a new version, a button to install it shows up at the top right; it never installs on its own.",
-                        )),
-                        Switch::new("check-updates")
-                            .checked(check_updates)
-                            .on_change(on(main, |m, on: &bool, _, cx| m.set_check_updates(*on, cx))),
-                        cx,
-                    ),
-                ],
-                cx,
-            ))
+            .child(group(tr("Aplicación", "App"), app_rows, cx))
             .child(
                 v_flex()
                     .gap_2()

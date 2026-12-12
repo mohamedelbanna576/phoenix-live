@@ -27,8 +27,8 @@ const FEED_LINES: usize = 50;
 
 /// Cuando este moderador menciona al canal, quiere avisar de algo: su mensaje se
 /// destaca y queda fijado si deja de verse.
-const MODERATOR: &str = "pheralb";
-const MENTION: &str = "@midudev";
+const MODERATOR: &str = "moderator";
+const MENTION: &str = "@phoenixlive";
 /// Lo que tarda en quitarse solo un aviso fijado, desde que llega.
 pub const ALERT_TIME: Duration = Duration::from_secs(120);
 
@@ -901,11 +901,11 @@ mod tests {
         let alert = |name: &str, text: &str| {
             Message { name: name.into(), text: text.into(), ..message(vec![], None) }.is_alert()
         };
-        assert!(alert("pheralb", "@midudev no se te oye"));
-        assert!(alert("@Pheralb", "oye, @MiduDev: el micro"));
-        assert!(!alert("pheralb", "hola midudev"));
-        assert!(!alert("pheralb", "mirad @midudev_fan"));
-        assert!(!alert("otro", "@midudev hola"));
+        assert!(alert("pheralb", "@phoenixlive no se te oye"));
+        assert!(alert("@Pheralb", "oye, @PhoenixLive: el micro"));
+        assert!(!alert("pheralb", "hola phoenixlive"));
+        assert!(!alert("pheralb", "mirad @phoenixlive_fan"));
+        assert!(!alert("otro", "@phoenixlive hola"));
     }
 
     #[test]

@@ -19,7 +19,7 @@ BEGIN
             VALUE "FileDescription", "Phoenix Live - Go live everywhere at once"
             VALUE "FileVersion", "0.4.0.0"
             VALUE "InternalName", "phoenix-live"
-            VALUE "LegalCopyright", "Phoenix Live (GPL-3.0). Based on Midulive by midudev."
+            VALUE "LegalCopyright", "Copyright (C) 2026 Phoenix Live (GPL-3.0)"
             VALUE "OriginalFilename", "phoenix-live.exe"
             VALUE "ProductName", "Phoenix Live"
             VALUE "ProductVersion", "0.4.0"

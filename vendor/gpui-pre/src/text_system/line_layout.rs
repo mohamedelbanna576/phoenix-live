@@ -1,4 +1,4 @@
-// Modificado por Midulive: ver MIDULIVE.md en la raíz de este crate.
+﻿// Modificado por Phoenix Live: ver PATCHES.md en la raÃ­z de este crate.
 use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
 use collections::{FxHashMap, FxHashSet};
 use itertools::Itertools;
@@ -513,9 +513,9 @@ pub(crate) struct LineLayoutIndex {
     wrapped_lines_index: usize,
 }
 
-/// Midulive: traslado de índices al reutilizar un tramo (ver `Window::reuse_prepaint`).
+/// Phoenix Live: traslado de Ã­ndices al reutilizar un tramo (ver `Window::reuse_prepaint`).
 impl LineLayoutIndex {
-    /// ¿`new` es una copia completa de `old` (misma generación de fuentes y longitud)?
+    /// Â¿`new` es una copia completa de `old` (misma generaciÃ³n de fuentes y longitud)?
     pub(crate) fn same_span(old: &std::ops::Range<Self>, new: &std::ops::Range<Self>) -> bool {
         let generation = old.start.font_generation;
         old.end.font_generation == generation
@@ -931,10 +931,10 @@ mod tests {
             glyph_at(15., 3),
         ]);
         layout.width = px(20.);
-        layout.len = "你好".len();
+        layout.len = "ä½ å¥½".len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries("你好", px(15.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries("ä½ å¥½", px(15.), None, &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,
@@ -955,8 +955,8 @@ mod tests {
     #[test]
     fn test_wrap_right_to_left_text() {
         for (text, indices, expected_boundaries) in [
-            ("אבג דהו", vec![11, 9, 7, 6, 4, 2, 0], vec![4]),
-            ("a אבג b", vec![0, 1, 6, 4, 2, 8, 9], vec![2, 6]),
+            ("××‘×’ ×“×”×•", vec![11, 9, 7, 6, 4, 2, 0], vec![4]),
+            ("a ××‘×’ b", vec![0, 1, 6, 4, 2, 8, 9], vec![2, 6]),
         ] {
             let mut layout = make_layout(
                 indices
@@ -1017,10 +1017,10 @@ mod tests {
     #[test]
     fn test_force_width_combining_marks_not_advanced() {
         let cell_width = px(8.);
-        // Simulates Thai "กี" — base consonant at x=0, combining vowel also at x=0
+        // Simulates Thai "à¸à¸µ" â€” base consonant at x=0, combining vowel also at x=0
         let mut layout = make_layout(vec![
-            glyph_at(0., 0), // ก (base)
-            glyph_at(0., 3), // ี (combining mark, same x)
+            glyph_at(0., 0), // à¸ (base)
+            glyph_at(0., 3), // à¸µ (combining mark, same x)
         ]);
 
         apply_force_width_to_layout(&mut layout, cell_width);
@@ -1043,9 +1043,9 @@ mod tests {
     #[test]
     fn test_force_width_multiple_combining_marks() {
         let cell_width = px(8.);
-        // Simulates "ก้" — base + vowel + tone mark (two combining marks stacked)
+        // Simulates "à¸à¹‰" â€” base + vowel + tone mark (two combining marks stacked)
         let mut layout = make_layout(vec![
-            glyph_at(0., 0), // ก (base)
+            glyph_at(0., 0), // à¸ (base)
             glyph_at(0., 3), // vowel (combining)
             glyph_at(0., 6), // tone mark (combining)
             glyph_at(8., 9), // next base
@@ -1060,7 +1060,7 @@ mod tests {
     #[test]
     fn test_force_width_corrects_drifted_base_positions() {
         let cell_width = px(8.);
-        // Font metrics don't perfectly match cell grid — glyphs drift >1px from cell boundary
+        // Font metrics don't perfectly match cell grid â€” glyphs drift >1px from cell boundary
         let mut layout = make_layout(vec![
             glyph_at(0.5, 0),  // within 1px tolerance, kept as-is
             glyph_at(10.2, 1), // >1px off from 8.0, corrected

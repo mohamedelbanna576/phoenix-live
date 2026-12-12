@@ -31,9 +31,9 @@ const ES = {
   f4t: "El chat en pantalla",
   f4: "Muestra los últimos mensajes en el directo, o haz clic en uno para destacarlo con la foto de su autor.",
   f5t: "Sin croma",
-  f5: "Quita el fondo de tu cámara en el Neural Engine.",
+  f5: "Encuadre limpio de cámara y recorte de fondo sin pantallas verdes ni plugins pesados.",
   f6t: "Grabaciones a prueba de cortes",
-  f6: "MP4 directamente de la emisión, sin codificar dos veces. El archivo se abre aunque el Mac se apague.",
+  f6: "MP4 directamente de la emisión, sin codificar dos veces. El archivo se abre aunque se apague el equipo.",
   perfTitle: "Ligera por diseño",
   perfLead: "La misma escena emitiendo en 1080p30: pantalla 4K, cámara 4K, micro y un overlay web. El vídeo nunca sale de la GPU, y si la imagen no cambia, no se vuelve a dibujar.",
   memory: "Memoria",
@@ -41,7 +41,7 @@ const ES = {
   threads: "Hilos",
   method: "Medido en un M4 Max, H.264 a 6000 kbps hacia un servidor local, media de 60 segundos.",
   license: "Software libre bajo la GPL-3.0.",
-  projectBy: "basado en Midulive de midudev",
+  projectBy: "hecho para creadores",
   sourceCode: "Código fuente",
   termsLink: "Términos adicionales",
   trademarksLink: "Marcas",
@@ -105,9 +105,10 @@ fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accep
   .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
   .then((release) => {
     const isWin = /Windows/i.test(navigator.userAgent);
-    const asset = release.assets.find((a) =>
-      isWin ? a.name.endsWith("-windows-x64.zip") || a.name.endsWith(".exe") : a.name.endsWith("-macos-arm64.zip")
-    );
+    const asset =
+      release.assets.find((a) =>
+        isWin ? a.name.endsWith("-windows-x64.zip") || a.name.endsWith(".exe") : a.name.endsWith("-macos-arm64.zip")
+      ) ?? release.assets.find((a) => a.name.endsWith(".zip") || a.name.endsWith(".exe"));
     if (asset) for (const a of document.querySelectorAll("[data-download]")) a.href = asset.browser_download_url;
     document.querySelector("[data-version]").textContent = release.tag_name.replace(/^v/, "");
   })

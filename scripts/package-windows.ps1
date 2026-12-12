@@ -20,7 +20,8 @@ try {
     if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-    $ExeSrc = Join-Path $Root "target\release\phoenix-live.exe"
+    $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "target" }
+    $ExeSrc = Join-Path $TargetDir "release\phoenix-live.exe"
     $ExeDist = Join-Path $DistDir "PhoenixLive.exe"
     Copy-Item $ExeSrc $ExeDist -Force
     Copy-Item $ExeSrc (Join-Path $StageDir "phoenix-live.exe") -Force

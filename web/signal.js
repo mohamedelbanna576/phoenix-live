@@ -81,11 +81,11 @@
 
     // El icono va centrado en el hueco entre la cabecera y el texto.
     const copyTop = copy.offsetTop;
-    const bandTop = HEADER + 8;
-    const bandBottom = copyTop - 28;
+    const bandTop = HEADER + 20;
+    const bandBottom = copyTop - 24;
     const band = Math.max(bandBottom - bandTop, 120);
-    // Unas 44 columnas a lo ancho, y que el icono (9 filas) quepa holgado en el hueco.
-    pitch = clamp(Math.floor(Math.min(W / 44, band / 12)), 6, 20);
+    // Unas 44 columnas a lo ancho, y que el icono (13 filas) quepa holgado en el hueco.
+    pitch = clamp(Math.floor(Math.min(W / 44, band / 16)), 6, 20);
     dot = Math.max(2, Math.round(pitch * 0.82 * dpr));
     cx = W / 2;
     cy = Math.round(bandTop + band / 2);
@@ -101,7 +101,7 @@
     for (const rx of receivers) {
       const w = rx.el.offsetWidth;
       const h = rx.el.offsetHeight;
-      const minI = Math.ceil(8.5 + (w / 2 + 14) / pitch);
+      const minI = Math.ceil(9.5 + (w / 2 + 14) / pitch);
       const maxI = Math.max(minI, Math.floor((W / 2 - w / 2 - 10) / pitch));
       const minJ = Math.ceil((bandTop + tile / 2 - cy) / pitch);
       const maxJ = Math.max(minJ, Math.floor((bandBottom - h + tile / 2 - cy) / pitch));
@@ -181,7 +181,7 @@
 
     const gx = cx * dpr;
     const gy = cy * dpr;
-    const gr = pitch * 4.5 * dpr;
+    const gr = pitch * 5.8 * dpr;
     const gradient = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
     gradient.addColorStop(0, "rgba(255, 102, 26, 0.55)");
     gradient.addColorStop(1, "rgba(255, 102, 26, 0)");
@@ -241,7 +241,7 @@
       ctx.fillRect(xs[n], ys[n], dot, dot);
     }
 
-    // El punto azul late con cada onda.
+    // El núcleo del fénix late con cada onda.
     const lit = clamp((t - 0.12) / 0.3, 0, 1);
     const pulse = t >= START ? Math.exp(-((t - START) % EVERY) * 2.4) : 0;
     if (lit > 0) {

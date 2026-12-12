@@ -185,7 +185,7 @@ impl Twitch {
     /// Sesión ficticia para los tests de interfaz (sin red).
     #[cfg(test)]
     pub fn fake_session(&mut self, cx: &mut Context<Self>) {
-        self.user = Some(api::User { id: "1".into(), login: "midudev".into(), display_name: "midudev".into() });
+        self.user = Some(api::User { id: "1".into(), login: "phoenixlive".into(), display_name: "phoenixlive".into() });
         self.expired = false;
         self.chat_status = ChatStatus::Connected;
         let message = |login: &str, text: &str, badges: &[&str]| ChatMessage {
@@ -199,8 +199,8 @@ impl Twitch {
             emotes: Vec::new(),
             notice: None,
         };
-        self.on_chat_event(ChatEvent::Message(message("midudev", "¡Hola a todos!", &["broadcaster"])), cx);
-        self.on_chat_event(ChatEvent::Message(message("viewer", "hola midu, un texto bastante largo para que tenga que partirse en varias líneas dentro del panel", &["subscriber", "vip"])), cx);
+        self.on_chat_event(ChatEvent::Message(message("phoenixlive", "¡Hola a todos!", &["broadcaster"])), cx);
+        self.on_chat_event(ChatEvent::Message(message("viewer", "hola phoenix, un texto bastante largo para que tenga que partirse en varias líneas dentro del panel", &["subscriber", "vip"])), cx);
         self.on_chat_event(ChatEvent::Message(message("troll", "spam", &[])), cx);
         self.on_chat_event(ChatEvent::Notice("viewer se ha suscrito con Prime".into()), cx);
         self.on_chat_event(ChatEvent::Clear(Some("troll".into())), cx);

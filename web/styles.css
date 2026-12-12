@@ -246,8 +246,8 @@ canvas {
   --mask: linear-gradient(
     to bottom,
     transparent calc(var(--top) - 8px),
-    #000 calc(var(--top) + 48px),
-    #000 calc(var(--fade, 60%) - 60px),
+    #000 calc(var(--top) + 20px),
+    #000 calc(var(--fade, 60%) - 40px),
     transparent calc(var(--fade, 60%) + 90px)
   );
   -webkit-mask-image: var(--mask);
@@ -409,8 +409,8 @@ h1 {
   color: #000;
   text-decoration: none;
   font: 500 18px/1 var(--pixel);
-  box-shadow: 0 14px 40px -14px rgba(87, 168, 255, 0.5);
-  transition: background-color 0.15s;
+  box-shadow: 0 14px 40px -14px rgba(255, 102, 26, 0.48);
+  transition: background-color 0.15s, box-shadow 0.15s;
 }
 
 .download:hover {
@@ -519,12 +519,12 @@ h1 {
   margin-block: clamp(16px, 3vw, 40px) 0;
 }
 
-/* Un halo azul separa la ventana (oscura) del fondo (negro). */
+/* Un halo cálido separa la ventana (oscura) del fondo (negro). */
 .shot::before {
   content: "";
   position: absolute;
   inset: 6% 8%;
-  background: radial-gradient(closest-side, rgba(87, 168, 255, 0.2), transparent);
+  background: radial-gradient(closest-side, rgba(255, 102, 26, 0.24), transparent);
   filter: blur(48px);
   z-index: -1;
 }
@@ -532,6 +532,9 @@ h1 {
 .shot img {
   width: 100%;
   height: auto;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  box-shadow: 0 28px 80px -24px rgba(0, 0, 0, 0.85);
 }
 
 /* Qué hace */
@@ -698,7 +701,7 @@ h2 {
   margin: 0;
 }
 
-/* La firma: el logo de midudev con «un proyecto de» encima del nombre. */
+/* La firma: el icono de Phoenix Live junto al nombre. */
 .by {
   align-self: start;
   justify-self: start;
@@ -708,8 +711,9 @@ h2 {
   text-decoration: none;
 }
 
-.by svg {
+.by img {
   flex: none;
+  border-radius: 14px;
   transition: transform 0.4s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
@@ -731,10 +735,10 @@ h2 {
 }
 
 .by:hover .by-name {
-  color: #199afc;
+  color: var(--accent);
 }
 
-.by:hover svg {
+.by:hover img {
   transform: rotate(-8deg) scale(1.04);
 }
 

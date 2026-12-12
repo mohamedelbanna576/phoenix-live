@@ -222,13 +222,13 @@ pub mod palette {
         rgb(0x1F232B).into()
     }
     pub fn row_selected() -> Hsla {
-        rgb(0x2A2550).into()
+        rgb(0x2F1E16).into()
     }
     pub fn stage() -> Hsla {
         rgb(0x08090B).into()
     }
     pub fn accent() -> Hsla {
-        rgb(0x7C6CFF).into()
+        rgb(0xFF661A).into()
     }
 }
 
@@ -242,13 +242,13 @@ fn apply_theme(cx: &mut App) {
         t.muted = rgb(0x1C1F26).into();
         t.muted_foreground = rgb(0x8B93A7).into();
         t.primary = palette::accent();
-        t.primary_hover = rgb(0x8F81FF).into();
-        t.primary_active = rgb(0x6A5AF0).into();
+        t.primary_hover = rgb(0xFF7D3B).into();
+        t.primary_active = rgb(0xE0530E).into();
         t.primary_foreground = rgb(0xFFFFFF).into();
         t.ring = palette::accent();
         t.button_primary = palette::accent();
-        t.button_primary_hover = rgb(0x8F81FF).into();
-        t.button_primary_active = rgb(0x6A5AF0).into();
+        t.button_primary_hover = rgb(0xFF7D3B).into();
+        t.button_primary_active = rgb(0xE0530E).into();
         t.button_primary_foreground = rgb(0xFFFFFF).into();
         t.button_danger = palette::live();
         t.button_danger_hover = rgb(0xFF5A6A).into();

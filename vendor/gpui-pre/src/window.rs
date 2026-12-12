@@ -1,4 +1,4 @@
-// Modificado por Midulive: ver MIDULIVE.md en la raíz de este crate.
+﻿// Modificado por Phoenix Live: ver PATCHES.md en la raÃ­z de este crate.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -380,8 +380,8 @@ pub(crate) fn with_element_arena<R>(callback: impl FnOnce(&mut Arena) -> R) -> R
 /// Call [`ElementArenaScope::exit`] with the same arena that was entered to
 /// obtain the [`ArenaClearNeeded`] token the draw now owes; requiring `exit`
 /// makes it impossible to request a clear before the scope has ended. The
-/// scope's teardown — restoring the thread-local and balancing `begin_scope`
-/// with `end_scope` — happens in `Drop`, so the arena's scope depth stays
+/// scope's teardown â€” restoring the thread-local and balancing `begin_scope`
+/// with `end_scope` â€” happens in `Drop`, so the arena's scope depth stays
 /// balanced on every path, including when a panic unwinds a draw before `exit`
 /// is reached. (If teardown lived only in `exit`, such a panic would leave the
 /// scope depth permanently elevated and defer every future clear, leaking
@@ -425,8 +425,8 @@ impl ElementArenaScope {
         );
         self.exited = true;
         // Teardown (restoring the thread-local and ending the arena's
-        // clear-deferral scope) runs in `Drop`, which fires both here — `self`
-        // is dropped as `exit` returns, before the token reaches the caller —
+        // clear-deferral scope) runs in `Drop`, which fires both here â€” `self`
+        // is dropped as `exit` returns, before the token reaches the caller â€”
         // and when a panic unwinds the draw before `exit` is reached.
         ArenaClearNeeded::new(arena)
     }
@@ -977,7 +977,7 @@ pub(crate) struct TooltipRequest {
 /// The ids of the elements being drawn, root first, with the hash of every
 /// prefix alongside: a [`GlobalElementId`] for the current element is then
 /// the ids cloned out and the hash on top of the stack, without walking the
-/// path — the ids of every ancestor, string names byte by byte — for each
+/// path â€” the ids of every ancestor, string names byte by byte â€” for each
 /// element on every frame.
 #[derive(Clone, Default)]
 pub(crate) struct ElementIdStack {
@@ -1074,13 +1074,13 @@ pub(crate) struct PrepaintStateIndex {
     line_layout_index: LineLayoutIndex,
 }
 
-/// Midulive: índices de un tramo de frame que se pueden trasladar a su copia.
+/// Phoenix Live: Ã­ndices de un tramo de frame que se pueden trasladar a su copia.
 trait FrameIndex: Sized {
     fn counts(&self) -> Vec<usize>;
     fn line_layout(&self) -> &LineLayoutIndex;
     fn moved(&self, old: &Self, new: &Self) -> Self;
 
-    /// ¿`new` es una copia completa de `old`?
+    /// Â¿`new` es una copia completa de `old`?
     fn same_span(old: &Range<Self>, new: &Range<Self>) -> bool {
         let lengths = |r: &Range<Self>| {
             r.start.counts().into_iter().zip(r.end.counts()).map(|(a, b)| b.wrapping_sub(a)).collect::<Vec<_>>()
@@ -1388,10 +1388,10 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
-    /// Midulive: frames dibujados (ver `prepaint_view`).
+    /// Phoenix Live: frames dibujados (ver `prepaint_view`).
     pub(crate) draw_count: u64,
-    /// Midulive: se está rehaciendo una vista cacheada; las cacheadas que
-    /// contiene sólo se reutilizan si su estado es del frame anterior.
+    /// Phoenix Live: se estÃ¡ rehaciendo una vista cacheada; las cacheadas que
+    /// contiene sÃ³lo se reutilizan si su estado es del frame anterior.
     pub(crate) rebuilding_cached: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -2017,7 +2017,7 @@ impl Window {
                 // bypasses the view cache.
                 //
                 // Returning here skips `complete_frame`, which on Wayland would
-                // stall the window's frame callbacks (no `surface.commit()`) —
+                // stall the window's frame callbacks (no `surface.commit()`) â€”
                 // but calling it would hit the App borrow panic above, and this
                 // branch is unreachable there in practice: only Windows pumps
                 // platform events (and thus requests frames) mid-draw.
@@ -4349,8 +4349,8 @@ impl Window {
         }
     }
 
-    /// Midulive: al reutilizar un tramo, las vistas cacheadas que contiene apuntan
-    /// a la copia (si no, rehacer su contenedor obligaría a rehacerlas también).
+    /// Phoenix Live: al reutilizar un tramo, las vistas cacheadas que contiene apuntan
+    /// a la copia (si no, rehacer su contenedor obligarÃ­a a rehacerlas tambiÃ©n).
     fn move_nested_views<I: FrameIndex + Clone>(
         &mut self,
         old: &Range<I>,
@@ -4379,7 +4379,7 @@ impl Window {
             else {
                 continue;
             };
-            // Sólo se traslada si participó en el frame inmediatamente anterior (evita
+            // SÃ³lo se traslada si participÃ³ en el frame inmediatamente anterior (evita
             // revivir rangos obsoletos y evita mover dos veces la misma clave).
             if last_at(state) + 1 != draw_count {
                 continue;

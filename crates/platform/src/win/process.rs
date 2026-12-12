@@ -1,6 +1,7 @@
 //! Process, thread QoS, power management, and system info on Windows.
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
@@ -54,7 +55,10 @@ pub fn set_thread_qos(qos: ThreadQos) -> bool {
 }
 
 pub fn phys_footprint() -> Option<u64> {
-    None
+    let mut pmc = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle; `pmc.cb` matches exact struct size.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb).is_ok() };
+    ok.then_some(pmc.WorkingSetSize as u64)
 }
 
 fn reg_string(subkey: PCWSTR, value: PCWSTR) -> Option<String> {

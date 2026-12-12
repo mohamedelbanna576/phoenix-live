@@ -121,10 +121,17 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
                 this.update_in(cx, |m, window, cx| {
                     if !is_supported_video(&path) {
                         window.push_notification(
-                            Notification::warning(tr(
-                                "macOS sólo reproduce MP4, MOV y M4V. Convierte el archivo a uno de esos formatos.",
-                                "macOS only plays MP4, MOV and M4V. Convert the file to one of those formats.",
-                            ))
+                            Notification::warning(if cfg!(target_os = "macos") {
+                                tr(
+                                    "macOS sólo reproduce MP4, MOV y M4V. Convierte el archivo a uno de esos formatos.",
+                                    "macOS only plays MP4, MOV and M4V. Convert the file to one of those formats.",
+                                )
+                            } else {
+                                tr(
+                                    "Phoenix Live reproduce archivos MP4, MOV y M4V. Convierte el archivo a uno de esos formatos.",
+                                    "Phoenix Live supports MP4, MOV and M4V video files. Convert the file to one of those formats.",
+                                )
+                            })
                             .title(tr("Formato de vídeo no compatible", "Unsupported video format")),
                             cx,
                         );
@@ -1292,10 +1299,17 @@ impl SourceEditor {
                             ),
                     )
                     .child(div().text_xs().text_color(muted).child(
-                        tr(
-                            "Vision recorta a la persona en el Neural Engine. El recorte rápido gasta la mitad de CPU con bordes algo peores.",
-                            "Vision cuts out the person on the Neural Engine. Fast cutout uses half the CPU, with slightly rougher edges.",
-                        ),
+                        if cfg!(target_os = "macos") {
+                            tr(
+                                "Vision recorta a la persona en el Neural Engine. El recorte rápido gasta la mitad de CPU con bordes algo peores.",
+                                "Vision cuts out the person on the Neural Engine. Fast cutout uses half the CPU, with slightly rougher edges.",
+                            )
+                        } else {
+                            tr(
+                                "El recorte de fondo por IA está disponible en macOS; en Windows usa un croma o encuadre directo.",
+                                "AI background cutout is currently available on macOS; on Windows use framing or lighting.",
+                            )
+                        },
                     )),
                 app,
             ));
@@ -1895,10 +1909,17 @@ impl Render for SourceEditor {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child(tr(
-                                    "En el preview: arrastra los tiradores laterales, o ⌥ + esquina.",
-                                    "In the preview: drag the side handles, or ⌥ + corner.",
-                                )),
+                                .child(if cfg!(target_os = "macos") {
+                                    tr(
+                                        "En el preview: arrastra los tiradores laterales, o ⌥ + esquina.",
+                                        "In the preview: drag the side handles, or ⌥ + corner.",
+                                    )
+                                } else {
+                                    tr(
+                                        "En el preview: arrastra los tiradores laterales, o Alt + esquina.",
+                                        "In the preview: drag the side handles, or Alt + corner.",
+                                    )
+                                }),
                         ),
                     app,
                 ))

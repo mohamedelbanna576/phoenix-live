@@ -97,7 +97,7 @@ impl YouTube {
     /// Sesión ficticia para los tests de interfaz (sin red).
     #[cfg(test)]
     pub fn fake_session(&mut self, cx: &mut Context<Self>) {
-        self.channel = Some(api::Channel { id: "UC1".into(), title: "midudev".into() });
+        self.channel = Some(api::Channel { id: "UC1".into(), title: "phoenixlive".into() });
         self.expired = false;
         self.status = Status::Live { title: "Directo de prueba".into() };
         let message = |id: &str, name: &str, text: &str, amount: Option<&str>, moderator: bool| {

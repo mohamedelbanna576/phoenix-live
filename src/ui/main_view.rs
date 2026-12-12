@@ -61,7 +61,7 @@ fn debug_ui() -> bool {
 }
 
 /// Altura por defecto del panel inferior (sin la barra de estado).
-const DOCK_HEIGHT: f32 = 268.;
+const DOCK_HEIGHT: f32 = 282.;
 const DOCK_MIN_HEIGHT: f32 = 160.;
 /// Lo mínimo que se deja al preview al agrandar el panel inferior.
 const PREVIEW_MIN_HEIGHT: f32 = 140.;
@@ -1437,31 +1437,26 @@ impl MainView {
         pages
     }
 
-    /// Abre `live_pages` en una ventana nueva de Helium.
+    /// Abre `live_pages` en el navegador del sistema.
     fn open_live_pages(&self, window: &mut Window, cx: &mut Context<Self>) {
         let pages = self.live_pages(cx);
         if pages.is_empty() {
             return;
         }
-        let mut open = std::process::Command::new("/usr/bin/open");
-        // `-n`: con Helium ya abierto, `open` ignoraría los argumentos; Helium los pasa a su instancia.
-        open.args(["-n", "-a", "Helium", "--args", "--new-window"]).args(pages);
-        let opened = cx.background_spawn(async move { open.output() });
-        cx.spawn_in(window, async move |this, cx| {
-            let error = match opened.await {
-                Ok(out) if out.status.success() => return,
-                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                Err(e) => e.to_string(),
-            };
-            this.update_in(cx, |_, window, cx| {
-                window.push_notification(
-                    Notification::error(error).title(tr("No se pudo abrir Helium", "Couldn't open Helium")),
-                    cx,
-                );
-            })
-            .ok();
-        })
-        .detach();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            for url in pages {
+                cx.open_url(&url);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = window;
+            for url in pages {
+                cx.open_url(&url);
+            }
+        }
     }
 
     /// Lo que conviene revisar antes de emitir: micrófono silenciado o sin
@@ -1836,8 +1831,12 @@ impl Render for Shell {
             }))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
                 let m = ev.modifiers;
-                let only_cmd = m.platform && !(m.shift || m.alt || m.control);
-                this.dock.update(cx, |dock, cx| dock.set_scene_hints(only_cmd, cx));
+                let only_primary = if cfg!(target_os = "macos") {
+                    m.platform && !(m.shift || m.alt || m.control)
+                } else {
+                    m.control && !(m.shift || m.alt || m.platform)
+                };
+                this.dock.update(cx, |dock, cx| dock.set_scene_hints(only_primary, cx));
             }))
             .on_action(on(main, |m, _: &OpenSettings, window, cx| settings::open(m, window, cx)))
             .on_action(on(main, |_, _: &ShowAbout, window, cx| super::about::open(window, cx)))
@@ -2137,7 +2136,11 @@ impl Render for TopBar {
                                     .ghost()
                                     .small()
                                     .icon(lucide("undo-2"))
-                                    .tooltip(tr("Deshacer (⌘Z)", "Undo (⌘Z)"))
+                                    .tooltip(if cfg!(target_os = "macos") {
+                                        tr("Deshacer (⌘Z)", "Undo (⌘Z)")
+                                    } else {
+                                        tr("Deshacer (Ctrl+Z)", "Undo (Ctrl+Z)")
+                                    })
                                     .disabled(!m.can_undo())
                                     .on_click(on(&main, |m, _: &ClickEvent, _, cx| m.undo(cx))),
                             )
@@ -2146,7 +2149,11 @@ impl Render for TopBar {
                                     .ghost()
                                     .small()
                                     .icon(lucide("redo-2"))
-                                    .tooltip(tr("Rehacer (⇧⌘Z)", "Redo (⇧⌘Z)"))
+                                    .tooltip(if cfg!(target_os = "macos") {
+                                        tr("Rehacer (⇧⌘Z)", "Redo (⇧⌘Z)")
+                                    } else {
+                                        tr("Rehacer (Ctrl+Shift+Z)", "Redo (Ctrl+Shift+Z)")
+                                    })
                                     .disabled(!m.can_redo())
                                     .on_click(on(&main, |m, _: &ClickEvent, _, cx| m.redo(cx))),
                             ),
@@ -2156,7 +2163,11 @@ impl Render for TopBar {
                             .ghost()
                             .small()
                             .icon(IconName::Settings)
-                            .tooltip(tr("Ajustes (⌘,)", "Settings (⌘,)"))
+                            .tooltip(if cfg!(target_os = "macos") {
+                                tr("Ajustes (⌘,)", "Settings (⌘,)")
+                            } else {
+                                tr("Ajustes (Ctrl+,)", "Settings (Ctrl+,)")
+                            })
                             .on_click(on(&main, |m, _: &ClickEvent, window, cx| settings::open(m, window, cx))),
                     )),
             )
@@ -3262,7 +3273,12 @@ impl Dock {
                 )
                 .child(div().flex_1().min_w_0().truncate().text_sm().child(scene.name.clone()))
                 .when(self.scene_hints && ix < 9, |el| {
-                    el.child(div().text_xs().text_color(theme.muted_foreground).child(format!("⌘{}", ix + 1)))
+                    let hint = if cfg!(target_os = "macos") {
+                        format!("⌘{}", ix + 1)
+                    } else {
+                        format!("Ctrl+{}", ix + 1)
+                    };
+                    el.child(div().text_xs().text_color(theme.muted_foreground).child(hint))
                 })
                 .context_menu({
                     let weak = main.downgrade();
@@ -3489,20 +3505,32 @@ impl Dock {
     /// abrirlo, así aparece lo que se acabe de enchufar.
     fn mic_device_menu(&self, m: &MainView) -> impl IntoElement {
         let current = m.config.audio.mic_device.clone();
-        let label = settings::mic_choices(&m.mics, m.default_mic.as_ref(), &current)
+        let full_label = settings::mic_choices(&m.mics, m.default_mic.as_ref(), &current)
             .into_iter()
             .find(|(_, id)| *id == current)
             .map(|(label, _)| label)
             .unwrap_or_default();
+        let short_label = if full_label.chars().count() > 24 {
+            let cut: String = full_label.chars().take(23).collect();
+            format!("{cut}…")
+        } else {
+            full_label.clone()
+        };
+        let tip = if full_label.is_empty() {
+            tr("Dispositivo de entrada", "Input device").to_string()
+        } else {
+            full_label
+        };
         let weak = self.main.downgrade();
         Button::new("mixer-mic-device")
             .ghost()
             .xsmall()
             .max_w_full()
+            .overflow_hidden()
             .icon(IconName::Mic)
-            .label(label)
+            .label(short_label)
             .dropdown_caret(true)
-            .tooltip(tr("Dispositivo de entrada", "Input device"))
+            .tooltip(tip)
             .dropdown_menu(move |mut menu, _, cx| {
                 // Usa la caché refrescada cada segundo en segundo plano para no bloquear
                 // el hilo de la UI en CoreAudio al abrir el menú.
@@ -3572,14 +3600,23 @@ impl Dock {
                                             .text_color(palette::live())
                                             .child(tr("satura", "clipping"))
                                             .tooltip(|window, cx| {
-                                                Tooltip::new(tr(
-                                                    "La señal ya llega recortada del micrófono o de la interfaz. \
-                                                     Baja su ganancia de entrada (o el volumen de entrada en \
-                                                     Ajustes del Sistema → Sonido) hasta que deje de aparecer.",
-                                                    "The signal is already clipped when it leaves the microphone \
-                                                     or the interface. Lower its input gain (or the input volume \
-                                                     in System Settings → Sound) until this goes away.",
-                                                ))
+                                                Tooltip::new(if cfg!(target_os = "macos") {
+                                                    tr(
+                                                        "La señal ya llega recortada del micrófono o de la interfaz. \
+                                                         Baja su ganancia de entrada (o el volumen de entrada en \
+                                                         Ajustes del Sistema → Sonido) hasta que deje de aparecer.",
+                                                        "The signal is already clipped when it leaves the microphone \
+                                                         or the interface. Lower its input gain (or the input volume \
+                                                         in System Settings → Sound) until this goes away.",
+                                                    )
+                                                } else {
+                                                    tr(
+                                                        "La señal ya llega recortada del micrófono o de la interfaz. \
+                                                         Baja su ganancia de entrada en Configuración de sonido de Windows hasta que deje de aparecer.",
+                                                        "The signal is already clipped when it leaves the microphone \
+                                                         or the interface. Lower its input gain in Windows Sound Settings until this goes away.",
+                                                    )
+                                                })
                                                 .build(window, cx)
                                             }),
                                     )
@@ -3623,7 +3660,7 @@ impl Dock {
                 "mute-mic",
                 tr("Micrófono", "Microphone"),
                 // El selector sólo existe para localizar el desplegable en los tests de clic.
-                h_flex().min_w_0().debug_selector(|| "mixer-mic-device".into()).child(self.mic_device_menu(m)).into_any_element(),
+                h_flex().w_full().min_w_0().overflow_hidden().debug_selector(|| "mixer-mic-device".into()).child(self.mic_device_menu(m)).into_any_element(),
                 audio.mic_enabled,
                 audio.mic_muted,
                 audio.mic_volume,
@@ -3644,10 +3681,17 @@ impl Dock {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate()
-                    .child(tr(
-                        "Todo lo que suena en el Mac (excepto Phoenix Live)",
-                        "Everything playing on the Mac (except Phoenix Live)",
-                    ))
+                    .child(if cfg!(target_os = "macos") {
+                        tr(
+                            "Todo lo que suena en el Mac (excepto Phoenix Live)",
+                            "Everything playing on the Mac (except Phoenix Live)",
+                        )
+                    } else {
+                        tr(
+                            "Todo lo que suena en tu PC",
+                            "Everything playing on your PC",
+                        )
+                    })
                     .into_any_element(),
                 audio.system_enabled,
                 audio.system_muted,
@@ -3760,7 +3804,7 @@ impl Dock {
         };
         h_flex()
             .id(("dest", ix))
-            .h(px(36.))
+            .h(px(34.))
             .flex_none()
             .px_2()
             .gap_2()

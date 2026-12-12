@@ -14,7 +14,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Window
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+#[cfg(target_os = "macos")]
 const BATTERY_SETTINGS: &str = "x-apple.systempreferences:com.apple.Battery-Settings.extension";
+#[cfg(not(target_os = "macos"))]
+const BATTERY_SETTINGS: &str = "ms-settings:powersleep";
 
 fn color(level: Level, _cx: &App) -> Hsla {
     match level {
@@ -39,7 +42,7 @@ pub fn status_item(main: &Entity<MainView>, cx: &App) -> Stateful<Div> {
     let found = findings(s, m.config.output.encoder);
     let level = gpu::level(&found);
     let text = match (&s.gpu.renderer, s.gpu.utilization) {
-        (Renderer::Failed, _) => tr("GPU: sin Metal", "GPU: no Metal").to_string(),
+        (Renderer::Failed, _) => tr("GPU: sin aceleración", "GPU: unavailable").to_string(),
         (_, Some(u)) => trf!("GPU {u:.0} %", "GPU {u:.0}%"),
         (_, None) => "GPU".to_string(),
     };
@@ -128,10 +131,17 @@ fn panel_body(main: &Entity<MainView>, cx: &App) -> Div {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(tr(
-                    "Captura, composición, preview y codificación comparten buffers de GPU (IOSurface): el vídeo no pasa por la CPU mientras todo esté en verde.",
-                    "Capture, compositing, preview and encoding share GPU buffers (IOSurface): video never goes through the CPU while everything is green.",
-                )),
+                .child(if cfg!(target_os = "macos") {
+                    tr(
+                        "Captura, composición, preview y codificación comparten buffers de GPU (IOSurface): el vídeo no pasa por la CPU mientras todo esté en verde.",
+                        "Capture, compositing, preview and encoding share GPU buffers (IOSurface): video never goes through the CPU while everything is green.",
+                    )
+                } else {
+                    tr(
+                        "Interfaz acelerada por DirectX con captura nativa de Windows y codificación H.264/AAC por Media Foundation.",
+                        "DirectX-accelerated interface with native Windows capture and Media Foundation H.264/AAC encoding.",
+                    )
+                }),
         )
 }
 
@@ -184,15 +194,33 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     let thermal = match s.gpu.thermal {
         Thermal::Nominal => ("Normal", Level::Ok),
         Thermal::Fair => (tr("Algo elevada", "Slightly elevated"), Level::Ok),
-        Thermal::Serious => (tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance"), Level::Warn),
-        Thermal::Critical => (tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance"), Level::Bad),
+        Thermal::Serious => (
+            if cfg!(target_os = "macos") {
+                tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance")
+            } else {
+                tr("Alta: el sistema reduce el rendimiento", "High: system reduces performance")
+            },
+            Level::Warn,
+        ),
+        Thermal::Critical => (
+            if cfg!(target_os = "macos") {
+                tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance")
+            } else {
+                tr("Crítica: el sistema reduce mucho el rendimiento", "Critical: system greatly reduces performance")
+            },
+            Level::Bad,
+        ),
     };
     v_flex()
         .text_sm()
         .child(row(tr("Composición", "Compositing"), composition, Some(composition_level)))
         .child(row(
             "Preview",
-            tr("Reescalado en la GPU desde la composición", "Scaled on the GPU from the composite").into(),
+            if cfg!(target_os = "macos") {
+                tr("Reescalado en la GPU desde la composición", "Scaled on the GPU from the composite").into()
+            } else {
+                tr("Renderizado en DirectX (GPUI)", "Rendered in DirectX (GPUI)").into()
+            },
             Some(composition_level),
         ))
         .children(encoder_rows)

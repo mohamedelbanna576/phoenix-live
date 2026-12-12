@@ -49,7 +49,7 @@ embed-resource = "3.0.12"
 members = ["crates/platform"]
 exclude = ["vendor"]
 
-# GPUI con un único cambio de rendimiento (ver vendor/gpui-pre/MIDULIVE.md):
+# GPUI con un único cambio de rendimiento (ver vendor/gpui-pre/PATCHES.md):
 # registrar los elementos enfocables ya no reordena un árbol en cada frame.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }

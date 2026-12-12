@@ -1,4 +1,4 @@
-// Modificado por Midulive: ver MIDULIVE.md en la raíz de este crate.
+﻿// Modificado por Phoenix Live: ver PATCHES.md en la raÃ­z de este crate.
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context,
     Element, ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement,
@@ -195,7 +195,7 @@ mod any_view {
     }
 }
 
-/// A renderable that participates in GPUI's reactive graph — the unifying model
+/// A renderable that participates in GPUI's reactive graph â€” the unifying model
 /// behind [`Render`] and [`RenderOnce`].
 ///
 /// When `entity_id()` returns `Some`, that id becomes the view's identity: it gets
@@ -214,7 +214,7 @@ pub trait View: 'static + Sized {
     /// entity must not be rendered at the same position in the element tree
     /// (e.g. as siblings under the same parent): their internal element state
     /// (`use_state`, scroll offsets, etc.) would silently collide. Nesting is
-    /// fine — the id is scoped by the parent path.
+    /// fine â€” the id is scoped by the parent path.
     fn entity_id(&self) -> Option<EntityId>;
 
     /// Render this view into an element tree, consuming `self`.
@@ -324,10 +324,10 @@ impl<V: View> IntoElement for ViewElement<V> {
 pub(crate) struct ViewElementState {
     pub(crate) prepaint_range: Range<PrepaintStateIndex>,
     pub(crate) paint_range: Range<PaintIndex>,
-    /// Midulive: frame (`Window::draw_count`) en que sus rangos de prepaint y de
-    /// paint se actualizaron por última vez: al prepararla o pintarla, o al
+    /// Phoenix Live: frame (`Window::draw_count`) en que sus rangos de prepaint y de
+    /// paint se actualizaron por Ãºltima vez: al prepararla o pintarla, o al
     /// reutilizar la vista que la contiene (que traslada sus rangos a la copia).
-    /// Sólo se reutiliza dentro de una vista que se rehace si ambos son del
+    /// SÃ³lo se reutiliza dentro de una vista que se rehace si ambos son del
     /// frame anterior.
     pub(crate) drawn_at: u64,
     pub(crate) painted_at: u64,
@@ -578,10 +578,10 @@ fn prepaint_view(
                     return (None, element_state);
                 }
 
-                // Midulive: las vistas cacheadas que contiene se siguen reutilizando si
-                // no están sucias, conservan su clave (bounds, máscara, estilo de texto
+                // Phoenix Live: las vistas cacheadas que contiene se siguen reutilizando si
+                // no estÃ¡n sucias, conservan su clave (bounds, mÃ¡scara, estilo de texto
                 // y opacidad) y se prepararon en el frame anterior, como las que cuelgan
-                // de la raíz. Antes se forzaba `refreshing` y rehacer una vista rehacía
+                // de la raÃ­z. Antes se forzaba `refreshing` y rehacer una vista rehacÃ­a
                 // todas sus descendientes cacheadas.
                 let rebuilding = mem::replace(&mut window.rebuilding_cached, true);
                 let prepaint_start = window.prepaint_index();

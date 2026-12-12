@@ -28,7 +28,7 @@
 - **Twitch and YouTube built in**: sign in and the stream key sets itself. Both chats in one panel, stream title and category without leaving the app, Twitch Enhanced Broadcasting.
 - **Sources**: screen, window, camera, mic, system audio, images, video, text, countdowns, web pages and on-screen chat.
 - **Native Windows & macOS builds**:
-  - **Windows (`phoenix-live.exe`)**: DirectX-accelerated GPUI interface, native screen/window/camera/WASAPI audio capture, H.264/AAC encoding via Windows Media Foundation, pure-Rust RTMP(S) multistreaming and crash-safe MP4/FLV recording.
+  - **Windows (`PhoenixLive.exe`)**: DirectX-accelerated GPUI interface, native screen/window/camera/WASAPI audio capture, H.264/AAC encoding via Windows Media Foundation, pure-Rust RTMP(S) multistreaming and crash-safe MP4/FLV recording.
   - **macOS (`Phoenix Live.app`)**: Zero-copy Metal compositing, VideoToolbox hardware encoding, ScreenCaptureKit, AVFoundation and Neural Engine camera background removal.
 - **Recording** to MP4 straight from the stream, no second encode. The file stays playable even if your machine loses power.
 - **Built for long streams**: adaptive bitrate when your upload struggles, and cameras, mics and captures that recover by themselves.
@@ -38,8 +38,8 @@
 
 ### Windows
 
-1. Download `PhoenixLive-…-windows-x64.zip` (or `phoenix-live.exe`) from [Releases](https://github.com/mohamedelbanna576/phoenix-live/releases/latest).
-2. Extract and run **phoenix-live.exe**.
+1. Download `PhoenixLive-…-windows-x64.zip` (or `PhoenixLive.exe`) from [Releases](https://github.com/mohamedelbanna576/phoenix-live/releases/latest).
+2. Extract and run **PhoenixLive.exe**.
 3. Open **Settings → Stream** (`Ctrl+,`), add your stream keys and hold **Start Streaming**.
 
 Requires Windows 10 or Windows 11 (64-bit).
@@ -67,16 +67,8 @@ On Windows, the compiled executable is at `target\release\phoenix-live.exe` (wit
 
 Signing in to Twitch or YouTube needs your own app credentials in `.env.local`: see [Development](docs/DEVELOPMENT.md#platform-credentials).
 
-## Credits & Attribution
-
-- **Based on [Midulive](https://github.com/midudev/midulive) by midudev** (Miguel Ángel Durán).
-- Thanks to [OBS Studio](https://obsproject.com) and everyone who has built it over the years for making live streaming free and open for everyone.
-
 ## License
 
-Phoenix Live is free software under the [GNU GPL v3](LICENSE), preserving the [additional terms](NOTICE.md) from Midulive:
-
-- **Credit**: preserves *"Based on Midulive by midudev (https://github.com/midudev/midulive)"* in the About window and legal notices.
-- **Name and icon**: uses the Phoenix Live name and its own pixel-art phoenix icon. See [TRADEMARKS.md](TRADEMARKS.md).
+Phoenix Live is free software under the [GNU GPL v3](LICENSE). See [NOTICE.md](NOTICE.md) and [TRADEMARKS.md](TRADEMARKS.md) for license and trademark terms.
 
 Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Platform logos are trademarks of their owners.

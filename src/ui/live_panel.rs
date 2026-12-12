@@ -967,14 +967,14 @@ mod tests {
         config.ui.twitch_panel = true;
         config.twitch = Some(TwitchAccount {
             user_id: "1".into(),
-            login: "midudev".into(),
-            display_name: "midudev".into(),
+            login: "phoenixlive".into(),
+            display_name: "phoenixlive".into(),
             access_token: "a".into(),
             refresh_token: "r".into(),
         });
         config.youtube = Some(YouTubeAccount {
             channel_id: "UC1".into(),
-            title: "midudev".into(),
+            title: "phoenixlive".into(),
             access_token: "a".into(),
             refresh_token: "r".into(),
         });
@@ -1195,7 +1195,7 @@ mod tests {
         let alert = |cx: &mut VisualTestContext| {
             chat.update(cx, |c, cx| {
                 let Line::Message(message) = &c.lines()[0].line else { unreachable!() };
-                let message = chat::Message { name: "pheralb".into(), text: "@midudev no se te oye".into(), ..message.clone() };
+                let message = chat::Message { name: "pheralb".into(), text: "@phoenixlive no se te oye".into(), ..message.clone() };
                 c.push(Line::Message(message), cx);
             });
             cx.run_until_parked();
