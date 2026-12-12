@@ -901,10 +901,10 @@ mod tests {
         let alert = |name: &str, text: &str| {
             Message { name: name.into(), text: text.into(), ..message(vec![], None) }.is_alert()
         };
-        assert!(alert("pheralb", "@phoenixlive no se te oye"));
-        assert!(alert("@Pheralb", "oye, @PhoenixLive: el micro"));
-        assert!(!alert("pheralb", "hola phoenixlive"));
-        assert!(!alert("pheralb", "mirad @phoenixlive_fan"));
+        assert!(alert("moderator", "@phoenixlive no se te oye"));
+        assert!(alert("@Moderator", "oye, @PhoenixLive: el micro"));
+        assert!(!alert("moderator", "hola phoenixlive"));
+        assert!(!alert("moderator", "mirad @phoenixlive_fan"));
         assert!(!alert("otro", "@phoenixlive hola"));
     }
 

@@ -19,22 +19,26 @@ pub struct MouseButtonHook {
 struct HookState {
     buttons: Arc<AtomicU64>,
     learning: Arc<AtomicBool>,
-    on_press: Box<dyn Fn(i64) + Send + Sync>,
+    on_press: parking_lot::Mutex<Box<dyn Fn(i64) + Send + 'static>>,
 }
 
 static STATE: OnceLock<HookState> = OnceLock::new();
 
 impl MouseButtonHook {
     pub fn start(on_press: impl Fn(i64) + Send + 'static) -> Self {
-        let buttons = Arc::new(AtomicU64::new(0));
-        let learning = Arc::new(AtomicBool::new(false));
-        let on_press_sync = parking_lot::Mutex::new(on_press);
-        let state = HookState {
-            buttons: buttons.clone(),
-            learning: learning.clone(),
-            on_press: Box::new(move |btn| (on_press_sync.lock())(btn)),
-        };
-        if STATE.set(state).is_ok() {
+        let mut started = false;
+        let state = STATE.get_or_init(|| {
+            started = true;
+            HookState {
+                buttons: Arc::new(AtomicU64::new(0)),
+                learning: Arc::new(AtomicBool::new(false)),
+                on_press: parking_lot::Mutex::new(Box::new(|_| {})),
+            }
+        });
+        *state.on_press.lock() = Box::new(on_press);
+        state.buttons.store(0, Ordering::Relaxed);
+        state.learning.store(false, Ordering::Relaxed);
+        if started {
             let _ = std::thread::Builder::new().name("phoenix-live-mouse".into()).spawn(|| {
                 // SAFETY: Installs a standard low-level mouse hook and pumps messages on this thread.
                 unsafe {
@@ -48,7 +52,7 @@ impl MouseButtonHook {
                 }
             });
         }
-        Self { buttons, learning }
+        Self { buttons: state.buttons.clone(), learning: state.learning.clone() }
     }
 
     pub fn set_buttons(&self, buttons: impl IntoIterator<Item = i64>) {
@@ -61,6 +65,13 @@ impl MouseButtonHook {
 
     pub fn set_learning(&self, on: bool) {
         self.learning.store(on, Ordering::Relaxed);
+    }
+}
+
+impl Drop for MouseButtonHook {
+    fn drop(&mut self) {
+        self.buttons.store(0, Ordering::Relaxed);
+        self.learning.store(false, Ordering::Relaxed);
     }
 }
 
@@ -85,7 +96,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 if captured {
                     if down {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            (state.on_press)(btn);
+                            (state.on_press.lock())(btn);
                         }));
                     }
                     return LRESULT(1);

@@ -102,11 +102,17 @@ pub fn default_microphone() -> Option<AudioDeviceDesc> {
 
 pub struct AudioCapture {
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for AudioCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -121,11 +127,14 @@ impl AudioCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let name = if loopback { "phoenix-live-wasapi-loopback" } else { "phoenix-live-wasapi-mic" };
-        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
-            crate::process::set_thread_qos(crate::process::ThreadQos::UserInteractive);
-            run_capture(device_id.as_deref(), loopback, &flag, &on_samples);
-        });
-        Self { stop }
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                crate::process::set_thread_qos(crate::process::ThreadQos::UserInteractive);
+                run_capture(device_id.as_deref(), loopback, &flag, &on_samples);
+            })
+            .ok();
+        Self { stop, thread }
     }
 }
 
@@ -140,11 +149,11 @@ fn run_capture(
         if let Err(err) = capture_loop(device_id, loopback, stop, on_samples) {
             if !stop.load(Ordering::Relaxed) {
                 log::warn!("WASAPI capture error (loopback={loopback}): {err}; retrying");
-                for _ in 0..20 {
+                for _ in 0..80 {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(25));
                 }
             }
         }

@@ -3,6 +3,7 @@
 use super::cv::PixelBuffer;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -277,6 +278,12 @@ struct DxgiDuplicator {
     has_frame: bool,
 }
 
+enum DxgiOutcome {
+    Pixels(u32, u32, Vec<u8>),
+    Unchanged,
+    NotReady,
+}
+
 impl DxgiDuplicator {
     fn open(target_device: &str) -> Option<Self> {
         // SAFETY: Enumerates DXGI adapters/outputs and creates a D3D11 device + OutputDuplication on the matching display.
@@ -360,26 +367,27 @@ impl DxgiDuplicator {
         }
     }
 
-    fn capture(&mut self, max_w: u32, max_h: u32) -> Result<DisplayCapture, ()> {
+    fn capture(&mut self, max_w: u32, max_h: u32) -> Result<DxgiOutcome, ()> {
         // SAFETY: Acquires a frame from IDXGIOutputDuplication, copies to CPU-readable staging texture, and releases frame.
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            // First acquisition waits briefly (50ms) to get an initial image; subsequent polls use 0ms timeout.
-            let timeout_ms = if self.has_frame { 0 } else { 50 };
+            // First acquisition waits briefly (25ms) for an initial present; subsequent polls use 0ms timeout.
+            let timeout_ms = if self.has_frame { 0 } else { 25 };
             match self.dupl.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    return Ok(if self.has_frame { DisplayCapture::Unchanged } else { DisplayCapture::Unavailable });
+                    return Ok(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady });
                 }
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err(()),
                 Err(_) => return Err(()),
             }
 
-            let out = (|| -> Option<DisplayCapture> {
-                // If only mouse pointer metadata updated without any desktop pixels yet, skip when we already have a frame.
-                if info.LastPresentTime == 0 && self.has_frame {
-                    return Some(DisplayCapture::Unchanged);
+            let out = (|| -> Option<DxgiOutcome> {
+                // If LastPresentTime == 0, DWM only updated pointer metadata and did NOT populate desktop pixels!
+                // Never read an uninitialized (solid black) texture on frame 0; fall back to GDI until a real present arrives.
+                if info.LastPresentTime == 0 {
+                    return Some(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady });
                 }
                 let tex: ID3D11Texture2D = res?.cast().ok()?;
                 self.ctx.CopyResource(&self.staging, &tex);
@@ -414,7 +422,7 @@ impl DxgiDuplicator {
                         }
                     }
                     self.has_frame = true;
-                    PixelBuffer::new_bgra_opaque(dw, dh, pixels).map(DisplayCapture::Frame)
+                    Some(DxgiOutcome::Pixels(dst_w, dst_h, pixels))
                 } else {
                     None
                 };
@@ -423,60 +431,188 @@ impl DxgiDuplicator {
             })();
 
             let _ = self.dupl.ReleaseFrame();
-            Ok(out.unwrap_or(DisplayCapture::Unchanged))
+            Ok(out.unwrap_or(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady }))
         }
     }
 }
 
-thread_local! {
-    static DISPLAY_DIB: std::cell::RefCell<Option<CachedDib>> = const { std::cell::RefCell::new(None) };
-    static DISPLAY_DXGI: std::cell::RefCell<Option<DxgiDuplicator>> = const { std::cell::RefCell::new(None) };
-    static DXGI_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// Owned, stack-scoped Windows display capturer (DXGI Desktop Duplication with automatic GDI fallback).
+///
+/// IMPORTANT: Never store D3D11 / DXGI COM objects in a `thread_local!`: Windows runs `thread_local!`
+/// destructors inside `FlsCallback`/`DllMain` under the OS Loader Lock, which deadlocks D3D11/DXGI driver
+/// teardown when a capture thread exits (FPS change, scene switch, or app close). Owning `DisplayCapturer`
+/// as a regular local variable on the capture thread guarantees clean COM release before thread exit.
+#[derive(Default)]
+pub struct DisplayCapturer {
+    dxgi: Option<DxgiDuplicator>,
+    dxgi_retry_at: Option<Instant>,
+    dib: Option<CachedDib>,
+    cursor_dib: Option<CachedDib>,
+    last_desktop: Option<(u32, u32, Vec<u8>)>,
+    last_cursor: Option<(i32, i32, isize)>,
+    last_target: Option<(String, u32, u32)>,
 }
 
-/// Fast display capture using DXGI Desktop Duplication (DWM GPU swapchain) with automatic GDI fallback.
-pub fn capture_display_fast(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
-    if !DXGI_DISABLED.with(std::cell::Cell::get) {
-        let res = DISPLAY_DXGI.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let needs_open = slot.as_ref().is_none_or(|d| {
+impl DisplayCapturer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Captures a frame via DXGI Desktop Duplication when available, automatically seeding or
+    /// falling back to GDI whenever DXGI has not presented yet or access is transiently lost.
+    pub fn capture(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
+        let (want_w, want_h) = fit_dimensions(display.width.max(2), display.height.max(2), max_w.max(64), max_h.max(64));
+        let target_sig = (display.uuid.clone(), want_w, want_h);
+        if self.last_target.as_ref() != Some(&target_sig) {
+            self.last_target = Some(target_sig);
+            self.last_desktop = None;
+            self.last_cursor = None;
+            // Force a fresh frame when display target or output dimensions change (e.g. 1080p <-> 720p).
+            if let Some(dxgi) = self.dxgi.as_mut() {
+                dxgi.has_frame = false;
+            }
+        }
+
+        let try_dxgi = self.dxgi_retry_at.is_none_or(|at| Instant::now() >= at);
+        if try_dxgi {
+            let needs_open = self.dxgi.as_ref().is_none_or(|d| {
                 !d.device_name.eq_ignore_ascii_case(&display.uuid)
                     || d.width != display.width
                     || d.height != display.height
             });
             if needs_open {
-                *slot = DxgiDuplicator::open(&display.uuid);
-                if slot.is_none() {
-                    return None;
+                self.dxgi = None;
+                self.dxgi = DxgiDuplicator::open(&display.uuid);
+                if self.dxgi.is_none() {
+                    log::warn!("DXGI Desktop Duplication unavailable for {}; using GDI capture fallback", display.uuid);
+                    self.dxgi_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                } else {
+                    self.dxgi_retry_at = None;
                 }
             }
-            match slot.as_mut()?.capture(max_w, max_h) {
-                Ok(outcome) => Some(outcome),
-                Err(()) => {
-                    // Access lost (display mode change / UAC): drop and recreate next tick.
-                    *slot = None;
-                    Some(DisplayCapture::Unavailable)
+            if let Some(dxgi) = self.dxgi.as_mut() {
+                match dxgi.capture(max_w, max_h) {
+                    Ok(DxgiOutcome::Pixels(dw, dh, mut pixels)) => {
+                        if cursor {
+                            self.last_desktop = Some((dw, dh, pixels.clone()));
+                            let cur = current_cursor_state(display);
+                            self.last_cursor = cur;
+                            if cur.is_some() {
+                                overlay_cursor_on_bgra(
+                                    &mut self.cursor_dib,
+                                    &mut pixels,
+                                    dw as i32,
+                                    dh as i32,
+                                    display,
+                                );
+                            }
+                        } else {
+                            self.last_desktop = None;
+                            self.last_cursor = None;
+                        }
+                        if let Some(buf) = PixelBuffer::new_bgra_opaque(dw as usize, dh as usize, pixels) {
+                            return DisplayCapture::Frame(buf);
+                        }
+                    }
+                    Ok(DxgiOutcome::Unchanged) => {
+                        if cursor
+                            && let Some((dw, dh, clean)) = &self.last_desktop
+                            && *dw == want_w
+                            && *dh == want_h
+                        {
+                            let cur = current_cursor_state(display);
+                            if cur != self.last_cursor {
+                                self.last_cursor = cur;
+                                let mut pixels = clean.clone();
+                                if cur.is_some() {
+                                    overlay_cursor_on_bgra(
+                                        &mut self.cursor_dib,
+                                        &mut pixels,
+                                        *dw as i32,
+                                        *dh as i32,
+                                        display,
+                                    );
+                                }
+                                if let Some(buf) = PixelBuffer::new_bgra_opaque(*dw as usize, *dh as usize, pixels) {
+                                    return DisplayCapture::Frame(buf);
+                                }
+                            }
+                        }
+                        return DisplayCapture::Unchanged;
+                    }
+                    Ok(DxgiOutcome::NotReady) => {
+                        // Fall through to one-shot GDI below so the preview is immediately visible (never black).
+                    }
+                    Err(()) => {
+                        // Access lost (mode switch / fullscreen game / UAC): drop cleanly and fall back to GDI.
+                        self.dxgi = None;
+                        self.last_desktop = None;
+                        self.last_cursor = None;
+                        self.dxgi_retry_at = Some(Instant::now() + Duration::from_secs(1));
+                    }
                 }
-            }
-        });
-        match res {
-            Some(DisplayCapture::Frame(f)) => return DisplayCapture::Frame(f),
-            Some(DisplayCapture::Unchanged) => return DisplayCapture::Unchanged,
-            Some(DisplayCapture::Unavailable) => {}
-            None => {
-                log::warn!("DXGI Desktop Duplication unavailable for {}; using GDI capture fallback", display.uuid);
-                DXGI_DISABLED.with(|c| c.set(true));
             }
         }
-    }
-    match capture_display(display, cursor, max_w, max_h) {
-        Some(f) => DisplayCapture::Frame(f),
-        None => DisplayCapture::Unavailable,
+
+        match capture_display_with_dib(&mut self.dib, display, cursor, max_w, max_h) {
+            Some(f) => DisplayCapture::Frame(f),
+            None => DisplayCapture::Unavailable,
+        }
     }
 }
 
-/// Captures a Windows display region as a top-down 32-bit BGRA `PixelBuffer` (reusing a cached GDI DIBSection).
+/// Captures a Windows display region as a top-down 32-bit BGRA `PixelBuffer`.
 pub fn capture_display(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> Option<PixelBuffer> {
+    let mut dib = None;
+    capture_display_with_dib(&mut dib, display, cursor, max_w, max_h)
+}
+
+fn ensure_cached_dib(slot: &mut Option<CachedDib>, screen_dc: HDC, dw: i32, dh: i32) -> Option<&CachedDib> {
+    let needs_new = slot.as_ref().is_none_or(|c| c.w != dw || c.h != dh);
+    if needs_new {
+        *slot = None;
+        // SAFETY: Standard Win32 compatible DC + top-down 32-bit DIBSection; freed on `CachedDib::drop`.
+        unsafe {
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            if mem_dc.is_invalid() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: dw,
+                    biHeight: -dh, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(mem_dc);
+                return None;
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(mem_dc);
+                return None;
+            }
+            let old = SelectObject(mem_dc, hbmp.into());
+            *slot = Some(CachedDib { mem_dc, hbmp, old, bits: bits.cast::<u8>(), w: dw, h: dh });
+        }
+    }
+    slot.as_ref()
+}
+
+fn capture_display_with_dib(
+    slot: &mut Option<CachedDib>,
+    display: &DisplayDesc,
+    cursor: bool,
+    max_w: u32,
+    max_h: u32,
+) -> Option<PixelBuffer> {
     let src_w = display.width as i32;
     let src_h = display.height as i32;
     if src_w <= 0 || src_h <= 0 {
@@ -485,82 +621,147 @@ pub fn capture_display(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u
     let (dst_w, dst_h) = fit_dimensions(display.width, display.height, max_w.max(64), max_h.max(64));
     let (dw, dh) = (dst_w as i32, dst_h as i32);
 
-    DISPLAY_DIB.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        // SAFETY: Standard GDI DIBSection + BitBlt/StretchBlt; screen DC is released every call,
-        // while the matching-size memory DC + DIBSection are reused across frames and freed on Drop.
-        unsafe {
-            let screen_dc = GetDC(None);
-            if screen_dc.is_invalid() {
-                return None;
-            }
-            let needs_new = slot.as_ref().is_none_or(|c| c.w != dw || c.h != dh);
-            if needs_new {
-                *slot = None;
-                let mem_dc = CreateCompatibleDC(Some(screen_dc));
-                if mem_dc.is_invalid() {
-                    let _ = ReleaseDC(None, screen_dc);
-                    return None;
-                }
-                let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: dw,
-                        biHeight: -dh, // top-down DIB
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let mut bits: *mut c_void = std::ptr::null_mut();
-                let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-                    let _ = DeleteDC(mem_dc);
-                    let _ = ReleaseDC(None, screen_dc);
-                    return None;
-                };
-                if bits.is_null() {
-                    let _ = DeleteObject(hbmp.into());
-                    let _ = DeleteDC(mem_dc);
-                    let _ = ReleaseDC(None, screen_dc);
-                    return None;
-                }
-                let old = SelectObject(mem_dc, hbmp.into());
-                *slot = Some(CachedDib { mem_dc, hbmp, old, bits: bits.cast::<u8>(), w: dw, h: dh });
-            }
-
-            let cache = slot.as_ref()?;
-            let ok = if dw == src_w && dh == src_h {
-                BitBlt(cache.mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, SRCCOPY).is_ok()
-            } else {
-                SetStretchBltMode(cache.mem_dc, HALFTONE);
-                StretchBlt(cache.mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, src_w, src_h, SRCCOPY).as_bool()
-            };
-
-            if ok && cursor {
-                draw_cursor_on_dc(cache.mem_dc, display.x, display.y, src_w, src_h, dw, dh);
-            }
-
-            let buf = if ok {
-                let px_count = (dst_w as usize) * (dst_h as usize);
-                let len = px_count * 4;
-                let mut pixels = vec![0u8; len];
-                // Copy and force opaque alpha (0xFF00_0000) in u32 words (auto-vectorizes to AVX2).
-                let src_u32 = std::slice::from_raw_parts(cache.bits.cast::<u32>(), px_count);
-                let dst_u32 = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u32>(), px_count);
-                for (d, &s) in dst_u32.iter_mut().zip(src_u32.iter()) {
-                    *d = s | 0xFF00_0000;
-                }
-                PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels)
-            } else {
-                None
-            };
-
-            let _ = ReleaseDC(None, screen_dc);
-            buf
+    // SAFETY: Standard GDI DIBSection + BitBlt/StretchBlt; screen DC is released before return.
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return None;
         }
-    })
+        let Some(cache) = ensure_cached_dib(slot, screen_dc, dw, dh) else {
+            let _ = ReleaseDC(None, screen_dc);
+            return None;
+        };
+        let ok = if dw == src_w && dh == src_h {
+            BitBlt(cache.mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, SRCCOPY).is_ok()
+        } else {
+            SetStretchBltMode(cache.mem_dc, HALFTONE);
+            StretchBlt(cache.mem_dc, 0, 0, dw, dh, Some(screen_dc), display.x, display.y, src_w, src_h, SRCCOPY).as_bool()
+        };
+
+        if ok && cursor {
+            draw_cursor_on_dc(cache.mem_dc, display.x, display.y, src_w, src_h, dw, dh);
+        }
+
+        let buf = if ok {
+            let px_count = (dst_w as usize) * (dst_h as usize);
+            let len = px_count * 4;
+            let mut pixels = vec![0u8; len];
+            // Copy and force opaque alpha (0xFF00_0000) in u32 words (auto-vectorizes to AVX2).
+            let src_u32 = std::slice::from_raw_parts(cache.bits.cast::<u32>(), px_count);
+            let dst_u32 = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u32>(), px_count);
+            for (d, &s) in dst_u32.iter_mut().zip(src_u32.iter()) {
+                *d = s | 0xFF00_0000;
+            }
+            PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels)
+        } else {
+            None
+        };
+
+        let _ = ReleaseDC(None, screen_dc);
+        buf
+    }
+}
+
+/// Returns `(rel_x, rel_y, hcursor)` when the OS cursor is currently visible within `display`.
+fn current_cursor_state(display: &DisplayDesc) -> Option<(i32, i32, isize)> {
+    // SAFETY: Standard Win32 `GetCursorInfo` query.
+    unsafe {
+        let mut ci = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        if GetCursorInfo(&mut ci).is_err() || ci.flags != CURSOR_SHOWING || ci.hCursor.is_invalid() {
+            return None;
+        }
+        let rx = ci.ptScreenPos.x - display.x;
+        let ry = ci.ptScreenPos.y - display.y;
+        let sw = display.width as i32;
+        let sh = display.height as i32;
+        if rx < -64 || ry < -64 || rx > sw + 64 || ry > sh + 64 {
+            return None;
+        }
+        Some((rx, ry, ci.hCursor.0 as isize))
+    }
+}
+
+/// Composites the live Windows cursor onto a BGRA buffer using a small reusable 64x64 patch DIB
+/// so alpha, monochrome, and XOR (I-beam) cursors render accurately in < 20 microseconds.
+fn overlay_cursor_on_bgra(
+    patch_dib: &mut Option<CachedDib>,
+    pixels: &mut [u8],
+    dst_w: i32,
+    dst_h: i32,
+    display: &DisplayDesc,
+) {
+    const PATCH: i32 = 64;
+    let src_w = display.width as i32;
+    let src_h = display.height as i32;
+    if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
+        return;
+    }
+    // SAFETY: Copies a small clamped patch from `pixels`, invokes `DrawIconEx`, and copies it back.
+    unsafe {
+        let mut ci = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        if GetCursorInfo(&mut ci).is_err() || ci.flags != CURSOR_SHOWING || ci.hCursor.is_invalid() {
+            return;
+        }
+        let rx = ci.ptScreenPos.x - display.x;
+        let ry = ci.ptScreenPos.y - display.y;
+        if rx < -PATCH || ry < -PATCH || rx > src_w + PATCH || ry > src_h + PATCH {
+            return;
+        }
+        let mut hx = 0i32;
+        let mut hy = 0i32;
+        let mut ii = ICONINFO::default();
+        if GetIconInfo(ci.hCursor.into(), &mut ii).is_ok() {
+            hx = ii.xHotspot as i32;
+            hy = ii.yHotspot as i32;
+            if !ii.hbmColor.is_invalid() {
+                let _ = DeleteObject(ii.hbmColor.into());
+            }
+            if !ii.hbmMask.is_invalid() {
+                let _ = DeleteObject(ii.hbmMask.into());
+            }
+        }
+        let cx = ((rx - hx) as i64 * dst_w as i64 / src_w.max(1) as i64) as i32;
+        let cy = ((ry - hy) as i64 * dst_h as i64 / src_h.max(1) as i64) as i32;
+        let x0 = cx.max(0);
+        let y0 = cy.max(0);
+        let x1 = (cx + PATCH).min(dst_w);
+        let y1 = (cy + PATCH).min(dst_h);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return;
+        }
+        let Some(cache) = ensure_cached_dib(patch_dib, screen_dc, PATCH, PATCH) else {
+            let _ = ReleaseDC(None, screen_dc);
+            return;
+        };
+        let _ = ReleaseDC(None, screen_dc);
+
+        let pw = (x1 - x0) as usize;
+        let dw = dst_w as usize;
+        let patch_stride = (PATCH as usize) * 4;
+        // Copy background patch into DIB at offset (x0 - cx, y0 - cy).
+        let ox = (x0 - cx) as usize;
+        let oy = (y0 - cy) as usize;
+        for row in 0..(y1 - y0) as usize {
+            let src_off = ((y0 as usize + row) * dw + x0 as usize) * 4;
+            let dst_off = (oy + row) * patch_stride + ox * 4;
+            std::ptr::copy_nonoverlapping(pixels.as_ptr().add(src_off), cache.bits.add(dst_off), pw * 4);
+        }
+        let _ = DrawIconEx(cache.mem_dc, 0, 0, ci.hCursor.into(), 0, 0, 0, None, DI_NORMAL);
+        // Copy composited patch back and keep alpha opaque.
+        for row in 0..(y1 - y0) as usize {
+            let dst_off = ((y0 as usize + row) * dw + x0 as usize) * 4;
+            let src_off = (oy + row) * patch_stride + ox * 4;
+            let srow = std::slice::from_raw_parts(cache.bits.add(src_off).cast::<u32>(), pw);
+            let drow = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().add(dst_off).cast::<u32>(), pw);
+            for (d, &s) in drow.iter_mut().zip(srow.iter()) {
+                *d = s | 0xFF00_0000;
+            }
+        }
+    }
 }
 
 unsafe fn draw_cursor_on_dc(dc: HDC, ox: i32, oy: i32, src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) {

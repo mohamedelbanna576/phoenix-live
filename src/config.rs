@@ -912,11 +912,12 @@ impl BrowserSource {
         }
         if url.starts_with('/') || url.starts_with('~') {
             let path = if let Some(rest) = url.strip_prefix("~/") {
-                dirs::home_dir()?.join(rest).to_string_lossy().to_string()
+                dirs::home_dir()?.join(rest).to_string_lossy().replace('\\', "/")
             } else {
-                url.to_string()
+                url.replace('\\', "/")
             };
-            return Some(format!("file://{path}"));
+            let prefix = if path.starts_with('/') { "file://" } else { "file:///" };
+            return Some(format!("{prefix}{path}"));
         }
         if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
             return Some(url.to_string());

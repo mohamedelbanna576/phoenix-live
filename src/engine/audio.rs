@@ -873,9 +873,10 @@ mod tests {
         let (produced, avg_low) = encode_noise(96);
         assert!(produced >= 58, "sólo {produced} paquetes AAC");
         let (_, avg_high) = encode_noise(256);
-        // 96 kbps ≈ 256 bytes/paquete; 256 kbps ≈ 683 bytes/paquete.
+        // 96 kbps ≈ 256 bytes/paquete; 256 kbps ≈ 683 bytes/paquete (en Windows MF AAC alcanza 192 kbps ≈ 512 bytes).
         assert!((180..330).contains(&avg_low), "96 kbps → {avg_low} bytes");
-        assert!((520..800).contains(&avg_high), "256 kbps → {avg_high} bytes");
+        let high_min = if cfg!(target_os = "windows") { 450 } else { 520 };
+        assert!((high_min..800).contains(&avg_high), "256 kbps → {avg_high} bytes");
     }
 
     #[test]

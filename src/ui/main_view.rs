@@ -1725,7 +1725,7 @@ impl Shell {
         let stopped = cx.background_spawn(async move {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                engine.wait_for_outputs();
+                engine.wait_for_shutdown();
                 let _ = tx.send(());
             });
             let _ = rx.recv_timeout(Duration::from_secs(4));
@@ -1733,9 +1733,8 @@ impl Shell {
         window
             .spawn(cx, async move |cx| {
                 stopped.await;
-                cx.update(|window, cx| {
+                cx.update(|window, _| {
                     window.remove_window();
-                    cx.quit();
                 })
                 .ok();
             })

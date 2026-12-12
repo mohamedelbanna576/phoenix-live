@@ -1195,7 +1195,7 @@ mod tests {
         let alert = |cx: &mut VisualTestContext| {
             chat.update(cx, |c, cx| {
                 let Line::Message(message) = &c.lines()[0].line else { unreachable!() };
-                let message = chat::Message { name: "pheralb".into(), text: "@phoenixlive no se te oye".into(), ..message.clone() };
+                let message = chat::Message { name: "moderator".into(), text: "@phoenixlive no se te oye".into(), ..message.clone() };
                 c.push(Line::Message(message), cx);
             });
             cx.run_until_parked();
@@ -1247,9 +1247,9 @@ mod tests {
         let mut cx = VisualTestContext::from_window(handle, cx);
         let height = |cx: &mut VisualTestContext| cx.debug_bounds("chat-line-on-stream").unwrap().size.height;
         let normal = height(&mut cx);
-        cx.simulate_keystrokes("cmd-+ cmd-= cmd-+");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-+ cmd-= cmd-+" } else { "ctrl-+ ctrl-= ctrl-+" });
         assert!(height(&mut cx) > normal, "⌘+ agranda la letra");
-        cx.simulate_keystrokes("cmd-- cmd-- cmd--");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-- cmd-- cmd--" } else { "ctrl-- ctrl-- ctrl--" });
         assert_eq!(height(&mut cx), normal, "⌘- la reduce");
 
         // La X de la tarjeta, cuando el motor ya la ha colocado en el lienzo.

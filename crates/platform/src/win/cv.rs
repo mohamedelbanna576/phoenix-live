@@ -28,6 +28,14 @@ pub struct PixelBufferData {
 #[derive(Clone, Debug)]
 pub struct PixelBuffer(pub Arc<PixelBufferData>);
 
+impl PartialEq for PixelBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PixelBuffer {}
+
 impl PixelBuffer {
     pub fn new_bgra(width: usize, height: usize, bgra: Vec<u8>) -> Option<Self> {
         let stride = width.checked_mul(4)?;

@@ -212,7 +212,9 @@ impl CaptureSlot {
 type CaptureSlots = HashMap<CaptureKey, CaptureSlot>;
 
 /// Sesión de una captura que se está reabriendo (ver `Inner::reopen_capture`).
-struct Reopening;
+struct Reopening(u64);
+
+static NEXT_REOPEN_ID: AtomicU64 = AtomicU64::new(1);
 
 struct CaptureEntry {
     slot: Arc<FrameSlot>,
@@ -357,6 +359,7 @@ struct Inner {
     gpu: Mutex<GpuSampler>,
     /// Con qué compone el compositor (lo actualiza su hilo).
     renderer: Mutex<Renderer>,
+    compositor_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     enhanced: enhanced_session::Shared,
 }
 
@@ -408,10 +411,11 @@ impl Inner {
     /// anterior se cierra antes (en otro hilo: cerrarla bloquea un rato), por si
     /// el dispositivo no admite dos sesiones a la vez.
     fn reopen_capture(self: &Arc<Self>, key: &CaptureKey) {
+        let token = NEXT_REOPEN_ID.fetch_add(1, Ordering::Relaxed);
         let old = {
             let mut captures = self.captures.lock();
             let Some(entry) = captures.get_mut(key) else { return };
-            std::mem::replace(&mut entry._session, Arc::new(Reopening))
+            std::mem::replace(&mut entry._session, Arc::new(Reopening(token)))
         };
         let inner = Arc::downgrade(self);
         let key = key.clone();
@@ -422,7 +426,7 @@ impl Inner {
             let mut captures = inner.captures.lock();
             // Si entretanto la escena dejó de necesitarla (o se volvió a crear), nada que hacer.
             let Some(entry) = captures.get_mut(&key) else { return };
-            if entry._session.downcast_ref::<Reopening>().is_none() {
+            if entry._session.downcast_ref::<Reopening>().is_none_or(|r| r.0 != token) {
                 return;
             }
             entry._session = super::start_capture(&key, entry.slot.clone(), &video, entry.video.clone(), &inner.consuming);
@@ -566,6 +570,7 @@ impl Engine {
             cpu: Mutex::new(CpuSampler::default()),
             gpu: Mutex::new(GpuSampler::default()),
             renderer: Mutex::new(Renderer::Pending),
+            compositor_thread: Mutex::new(None),
             enhanced: enhanced_session::Shared::default(),
         });
         // VideoToolbox puede tardar en aplicar un bitrate. El compositor sólo
@@ -588,10 +593,11 @@ impl Engine {
             })
             .expect("spawn bitrate thread");
         let weak = Arc::downgrade(&inner);
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("phoenix-live-compositor".into())
             .spawn(move || compositor_loop(weak, adapt_tx))
             .expect("spawn compositor thread");
+        *inner.compositor_thread.lock() = Some(handle);
         let engine = Self { inner };
         engine.inner.sync_captures();
         engine.apply_audio(&config.audio);
@@ -691,15 +697,36 @@ impl Engine {
             next.fps = current.fps;
         }
         let restart_captures = (current.width, current.height, current.fps) != (next.width, next.height, next.fps);
-        *current = next;
+        *current = next.clone();
         drop(current);
         self.inner.scene_version.fetch_add(1, Ordering::Release);
         if restart_captures {
-            let old: Vec<_> = self.inner.captures.lock().drain().map(|(_, v)| v).collect();
-            if !old.is_empty() {
-                platform::process::spawn_detached("phoenix-live-close-capture", move || drop(old));
+            #[cfg(target_os = "windows")]
+            {
+                // Update Windows ScreenCapture (Display/Window) FPS & resolution in-place with zero flicker
+                // and reopen any remaining captures cleanly while preserving their FrameSlot.
+                let mut to_reopen = Vec::new();
+                {
+                    let captures = self.inner.captures.lock();
+                    for (key, entry) in captures.iter() {
+                        if let Some(sc) = entry._session.downcast_ref::<super::devices::ScreenCapture>() {
+                            sc.update_video(&next);
+                        } else if !matches!(key, CaptureKey::Browser(_)) {
+                            to_reopen.push(key.clone());
+                        }
+                    }
+                }
+                for key in to_reopen {
+                    self.inner.reopen_capture(&key);
+                }
             }
-            self.inner.sync_captures();
+            #[cfg(not(target_os = "windows"))]
+            {
+                let keys: Vec<CaptureKey> = self.inner.captures.lock().keys().cloned().collect();
+                for key in keys {
+                    self.inner.reopen_capture(&key);
+                }
+            }
         }
     }
 
@@ -932,8 +959,10 @@ impl Engine {
             self.inner.sync_captures();
         }
         // Las plataformas verticales no aceptan HEVC: el vertical va siempre en H.264.
+        // En Windows el codificador Media Foundation activo es H.264.
         let kind = match canvas {
             Canvas::Vertical if out.encoder.is_hevc() => EncoderKind::H264Hardware,
+            _ if cfg!(target_os = "windows") && out.encoder.is_hevc() => EncoderKind::H264Hardware,
             _ => out.encoder,
         };
         let video_kbps = config.stream_bitrate(canvas);
@@ -1016,7 +1045,11 @@ impl Engine {
             }
         }
         let out = &config.output;
-        let kind = out.record_codec.encoder_kind();
+        let kind = if cfg!(target_os = "windows") && out.record_codec.encoder_kind().is_hevc() {
+            EncoderKind::H264Hardware
+        } else {
+            out.record_codec.encoder_kind()
+        };
         let info = SessionInfo {
             width: video.width,
             height: video.height,
@@ -1427,14 +1460,29 @@ impl Engine {
         self.inner.output_workers.wait();
     }
 
+    /// Waits for active outputs AND the compositor thread to finish after `shutdown()`.
+    pub fn wait_for_shutdown(&self) {
+        self.inner.output_workers.wait();
+        let handle = self.inner.compositor_thread.lock().take();
+        if let Some(handle) = handle
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+
     pub fn shutdown(&self) {
         self.stop_stream();
         self.stop_record();
         self.inner.running.store(false, Ordering::Relaxed);
         self.inner.mixer.shutdown();
-        self.inner.captures.lock().clear();
+        let old_captures: Vec<_> = self.inner.captures.lock().drain().map(|(_, v)| v).collect();
         *self.inner.capture_slots.lock() = Arc::default();
-        *self.inner.audio_sessions.lock() = AudioSessions::default();
+        let old_audio = std::mem::take(&mut *self.inner.audio_sessions.lock());
+        // Drop capture & audio sessions outside locks so their worker threads join and release
+        // DXGI/D3D11/MediaFoundation/WASAPI handles cleanly before process exit.
+        drop(old_captures);
+        drop(old_audio);
     }
 }
 
@@ -2200,7 +2248,10 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
     use crate::config::{RecordCodec, RecordQuality};
     let files = tempfile::tempdir().unwrap();
     for (codec, expected_kind) in [
-        (RecordCodec::Hevc, EncoderKind::HevcHardware),
+        (
+            RecordCodec::Hevc,
+            if cfg!(target_os = "windows") { EncoderKind::H264Hardware } else { EncoderKind::HevcHardware },
+        ),
         (RecordCodec::H264, EncoderKind::H264Hardware),
     ] {
         let mut cfg = Config::default();
@@ -2222,7 +2273,7 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
             assert!(session.pipelines[0].is_none(), "no crea pipeline de emisión sólo por grabar");
             let rec = session.recording.as_ref().expect("codificador dedicado de grabación");
             assert_eq!(rec.kind, expected_kind);
-            assert_eq!(rec.info.hevc, codec == RecordCodec::Hevc);
+            assert_eq!(rec.info.hevc, expected_kind.is_hevc());
             assert_eq!(rec.info.video_kbps, RecordQuality::High.bitrate_kbps(1280, 720, 30).unwrap());
             assert!(rec.info.video_kbps > cfg.output.video_bitrate_kbps);
             assert!(rec.governor.is_none(), "el bitrate dinámico de red no debe degradar la grabación");
@@ -2292,7 +2343,11 @@ fn repeated_publications_release_native_sessions() {
 #[test]
 fn only_visible_inputs_and_completed_masks_invalidate_each_canvas() {
     use super::sys::{BufferPool, ColorMatrix};
+    #[cfg(target_os = "macos")]
     use objc2_core_video::kCVPixelFormatType_32BGRA;
+    #[cfg(not(target_os = "macos"))]
+    #[allow(non_upper_case_globals)]
+    const kCVPixelFormatType_32BGRA: u32 = 0;
 
     let size = (1280, 720);
     let mut scene = Scene::new("Captura compartida");
@@ -2327,7 +2382,11 @@ fn only_visible_inputs_and_completed_masks_invalidate_each_canvas() {
 #[test]
 fn covered_capture_only_invalidates_on_resize_and_resumes_on_reveal() {
     use super::sys::{BufferPool, ColorMatrix};
+    #[cfg(target_os = "macos")]
     use objc2_core_video::kCVPixelFormatType_32BGRA;
+    #[cfg(not(target_os = "macos"))]
+    #[allow(non_upper_case_globals)]
+    const kCVPixelFormatType_32BGRA: u32 = 0;
 
     let size = (128, 72);
     let mut scene = Scene::new("Cartela sobre vídeo");
@@ -2558,4 +2617,80 @@ fn live_keeps_captures_of_other_scenes_open() {
     engine.inner.sync_captures();
     assert_eq!(open(), [CaptureKey::Window(2)]);
     engine.shutdown();
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn fps_and_resolution_switches_preserve_live_frames_and_shutdown_cleanly() {
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1920;
+    cfg.video.height = 1080;
+    cfg.video.fps = 60;
+    cfg.video.eco_preview = false;
+
+    let display_id = super::devices::main_display_id();
+    let display_uuid = super::devices::list_shareable()
+        .displays
+        .into_iter()
+        .find(|d| d.id == display_id)
+        .map(|d| d.uuid);
+    let mut src = Source::new(
+        "Display",
+        SourceKind::Display { display_id, show_cursor: true, uuid: display_uuid },
+        (1920, 1080),
+    );
+    src.set_rect((0.0, 0.0, 1920.0, 1080.0));
+    cfg.scenes[0].sources.push(src);
+
+    let (engine, _preview_rx) = Engine::new(&cfg);
+    engine.set_preview_size(Canvas::Main, 960, 540);
+    engine.preview_seen();
+
+    let wait_non_black = |label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            engine.preview_seen();
+            if let Some(frame) = engine.preview_frame(Canvas::Main)
+                && !super::sys::is_black(&frame)
+            {
+                return frame;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("preview frame stayed missing or black after {label}");
+    };
+
+    wait_non_black("initial 60fps");
+
+    for (w, h, fps, eco) in [
+        (1920, 1080, 30, true),
+        (1920, 1080, 60, false),
+        (1920, 1080, 30, false),
+        (1920, 1080, 24, false),
+        (1920, 1080, 50, true),
+        (1280, 720, 60, false),
+        (1920, 1080, 60, true),
+    ] {
+        cfg.video.width = w;
+        cfg.video.height = h;
+        cfg.video.fps = fps;
+        cfg.video.eco_preview = eco;
+        engine.set_video(&cfg.video);
+        // Must NEVER flash black immediately OR after several frames at the new rate.
+        let immediate = engine.preview_frame(Canvas::Main);
+        assert!(immediate.is_some(), "preview dropped to None on {w}x{h}@{fps}");
+        std::thread::sleep(Duration::from_millis(120));
+        wait_non_black(&format!("{w}x{h}@{fps} eco={eco}"));
+    }
+
+    let stop_begin = Instant::now();
+    engine.shutdown();
+    engine.wait_for_shutdown();
+    assert!(
+        stop_begin.elapsed() < Duration::from_secs(3),
+        "engine shutdown took too long: {:?}",
+        stop_begin.elapsed()
+    );
 }

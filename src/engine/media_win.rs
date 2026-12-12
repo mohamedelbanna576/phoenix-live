@@ -22,6 +22,7 @@ impl Default for VideoControl {
 pub struct VideoPlayer {
     cancelled: Arc<AtomicBool>,
     control: Arc<VideoControl>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl VideoPlayer {
@@ -34,11 +35,14 @@ impl VideoPlayer {
     ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (path, stop, ctl) = (path.to_string(), cancelled.clone(), control.clone());
-        let _ = std::thread::Builder::new().name("phoenix-live-video".into()).spawn(move || {
-            platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
-            play(&path, &slot, &ctl, &stop, &active);
-        });
-        Self { cancelled, control }
+        let thread = std::thread::Builder::new()
+            .name("phoenix-live-video".into())
+            .spawn(move || {
+                platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
+                play(&path, &slot, &ctl, &stop, &active);
+            })
+            .ok();
+        Self { cancelled, control, thread }
     }
 }
 
@@ -46,6 +50,20 @@ impl Drop for VideoPlayer {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.control.audio.clear();
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn sleep_cancel(dur: Duration, cancelled: &AtomicBool) {
+    let mut left = dur;
+    while !left.is_zero() && !cancelled.load(Ordering::Relaxed) {
+        let step = left.min(Duration::from_millis(25));
+        std::thread::sleep(step);
+        left = left.saturating_sub(step);
     }
 }
 
@@ -55,11 +73,11 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
     }
     while !cancelled.load(Ordering::Relaxed) {
         if !Path::new(path).is_file() {
-            std::thread::sleep(Duration::from_millis(500));
+            sleep_cancel(Duration::from_millis(500), cancelled);
             continue;
         }
         let Ok(mut reader) = VideoFileReader::open(Path::new(path)) else {
-            std::thread::sleep(Duration::from_secs(2));
+            sleep_cancel(Duration::from_secs(2), cancelled);
             continue;
         };
         let start = Instant::now();
@@ -73,9 +91,11 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
                         let now = Instant::now();
                         if target > now {
                             let wait = (target - now).min(Duration::from_secs(1));
-                            std::thread::sleep(wait);
+                            sleep_cancel(wait, cancelled);
                         }
-                        slot.publish(frame);
+                        if !cancelled.load(Ordering::Relaxed) {
+                            slot.publish(frame);
+                        }
                     }
                 }
                 Ok(Some(DecodedMedia::Audio { samples, channels, rate, .. })) => {
@@ -104,10 +124,10 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
         }
         if !produced || !control.looping.load(Ordering::Relaxed) {
             while !cancelled.load(Ordering::Relaxed) && !control.looping.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(25));
             }
             if !produced {
-                std::thread::sleep(Duration::from_secs(1));
+                sleep_cancel(Duration::from_secs(1), cancelled);
             }
         }
     }

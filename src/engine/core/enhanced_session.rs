@@ -712,7 +712,8 @@ pub(super) mod tests {
                         let (track, header, keyframe, fourcc) = parse_video(&msg.payload);
                         let t = track as usize;
                         assert!(t < 3, "pista {t}");
-                        assert_eq!(&fourcc, if t == 2 { b"hvc1" } else { b"avc1" }, "códec de la pista {t}");
+                        let want_fourcc = if cfg!(target_os = "macos") && t == 2 { b"hvc1" } else { b"avc1" };
+                        assert_eq!(&fourcc, want_fourcc, "códec de la pista {t}");
                         if header {
                             seen_header[t] = true;
                             continue;

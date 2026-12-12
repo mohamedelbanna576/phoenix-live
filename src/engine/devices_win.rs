@@ -6,7 +6,7 @@ use super::capture::{DisplayRef, FrameSlot};
 use crate::config::VideoSettings;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub fn screen_permission() -> bool {
@@ -116,10 +116,21 @@ fn push_audio(input: &AudioInput, samples: &[f32], channels: u32, rate: u32) {
 
 pub struct ScreenCapture {
     cancelled: Arc<AtomicBool>,
+    fps: Arc<AtomicU32>,
+    max_w: Arc<AtomicU32>,
+    max_h: Arc<AtomicU32>,
+    thread: Option<std::thread::JoinHandle<()>>,
     _loopback: Option<platform::audio_win::AudioCapture>,
 }
 
 impl ScreenCapture {
+    /// Updates capture FPS and max dimensions live without restarting the thread or DXGI session.
+    pub fn update_video(&self, video: &VideoSettings) {
+        self.fps.store(video.fps.clamp(1, 60), Ordering::Relaxed);
+        self.max_w.store(video.width.max(1920), Ordering::Relaxed);
+        self.max_h.store(video.height.max(1080), Ordering::Relaxed);
+    }
+
     pub fn start(
         target: ScreenTarget,
         slot: Option<Arc<FrameSlot>>,
@@ -128,6 +139,9 @@ impl ScreenCapture {
         active: Option<Arc<AtomicBool>>,
     ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
+        let fps = Arc::new(AtomicU32::new(video.fps.clamp(1, 60)));
+        let max_w = Arc::new(AtomicU32::new(video.width.max(1920)));
+        let max_h = Arc::new(AtomicU32::new(video.height.max(1080)));
 
         if let ScreenTarget::SystemAudio = target {
             let loopback = audio.map(|input| {
@@ -135,84 +149,108 @@ impl ScreenCapture {
                     push_audio(&input, samples, ch, rate);
                 })
             });
-            return Self { cancelled, _loopback: loopback };
+            return Self { cancelled, fps, max_w, max_h, thread: None, _loopback: loopback };
         }
 
         let Some(slot) = slot else {
-            return Self { cancelled, _loopback: None };
+            return Self { cancelled, fps, max_w, max_h, thread: None, _loopback: None };
         };
 
         let stop = cancelled.clone();
-        let fps = video.fps.clamp(1, 60);
-        let max_w = video.width.max(1920);
-        let max_h = video.height.max(1080);
+        let fps_live = fps.clone();
+        let max_w_live = max_w.clone();
+        let max_h_live = max_h.clone();
 
-        let _ = std::thread::Builder::new().name("phoenix-live-capture".into()).spawn(move || {
-            platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
-            let interval = Duration::from_nanos(1_000_000_000 / u64::from(fps));
-            let idle_interval = Duration::from_millis(1000);
-            let mut cached_display = None;
-            let mut last_enum = Instant::now() - Duration::from_secs(10);
+        let thread = std::thread::Builder::new()
+            .name("phoenix-live-capture".into())
+            .spawn(move || {
+                platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
+                // Stack-owned capturer ensures D3D11/DXGI COM interfaces drop BEFORE thread exit
+                // (never in a thread_local! destructor under the Windows Loader Lock).
+                let mut capturer = platform::cg::DisplayCapturer::new();
+                let idle_interval = Duration::from_millis(1000);
+                let mut cached_display = None;
+                let mut last_enum = Instant::now() - Duration::from_secs(10);
 
-            while !stop.load(Ordering::Relaxed) {
-                let tick_start = Instant::now();
-                let consuming = active.as_ref().is_none_or(|a| a.load(Ordering::Relaxed));
+                while !stop.load(Ordering::Relaxed) {
+                    let tick_start = Instant::now();
+                    let cur_fps = fps_live.load(Ordering::Relaxed).clamp(1, 60);
+                    let cur_max_w = max_w_live.load(Ordering::Relaxed).max(64);
+                    let cur_max_h = max_h_live.load(Ordering::Relaxed).max(64);
+                    let interval = Duration::from_nanos(1_000_000_000 / u64::from(cur_fps));
+                    let consuming = active.as_ref().is_none_or(|a| a.load(Ordering::Relaxed));
 
-                match &target {
-                    ScreenTarget::Display { display, cursor } => {
-                        if cached_display.is_none() || last_enum.elapsed() >= Duration::from_secs(3) {
-                            last_enum = Instant::now();
-                            let list = platform::cg::enumerate_displays();
-                            let ids: Vec<u32> = list.iter().map(|d| d.id).collect();
-                            let resolved = display
-                                .resolve(ids, |id| {
-                                    list.iter().find(|d| d.id == id).map(|d| d.uuid.clone()).unwrap_or_default()
-                                })
-                                .or_else(|| list.first().map(|d| d.id));
-                            cached_display = resolved.and_then(|id| list.into_iter().find(|d| d.id == id));
-                        }
-                        if let Some(desc) = &cached_display {
-                            match platform::cg::capture_display_fast(desc, *cursor, max_w, max_h) {
-                                platform::cg::DisplayCapture::Frame(frame) => slot.publish(frame),
-                                platform::cg::DisplayCapture::Unchanged => {}
-                                platform::cg::DisplayCapture::Unavailable => {}
+                    match &target {
+                        ScreenTarget::Display { display, cursor } => {
+                            if cached_display.is_none() || last_enum.elapsed() >= Duration::from_secs(3) {
+                                last_enum = Instant::now();
+                                let list = platform::cg::enumerate_displays();
+                                let ids: Vec<u32> = list.iter().map(|d| d.id).collect();
+                                let resolved = display
+                                    .resolve(ids, |id| {
+                                        list.iter().find(|d| d.id == id).map(|d| d.uuid.clone()).unwrap_or_default()
+                                    })
+                                    .or_else(|| list.first().map(|d| d.id));
+                                cached_display = resolved.and_then(|id| list.into_iter().find(|d| d.id == id));
+                            }
+                            if let Some(desc) = &cached_display {
+                                match capturer.capture(desc, *cursor, cur_max_w, cur_max_h) {
+                                    platform::cg::DisplayCapture::Frame(frame) => slot.publish(frame),
+                                    platform::cg::DisplayCapture::Unchanged => {}
+                                    platform::cg::DisplayCapture::Unavailable => {}
+                                }
                             }
                         }
+                        ScreenTarget::Window(hwnd) => {
+                            if let Some(frame) = platform::cg::capture_window(*hwnd) {
+                                slot.publish(frame);
+                            }
+                        }
+                        ScreenTarget::SystemAudio => break,
                     }
-                    ScreenTarget::Window(hwnd) => {
-                        if let Some(frame) = platform::cg::capture_window(*hwnd) {
-                            slot.publish(frame);
+
+                    let wait = if consuming { interval } else { idle_interval };
+                    let elapsed = tick_start.elapsed();
+                    if let Some(rem) = wait.checked_sub(elapsed) {
+                        let mut left = rem;
+                        while !left.is_zero() && !stop.load(Ordering::Relaxed) {
+                            // Wake promptly if FPS changed or preview resumed from idle.
+                            if fps_live.load(Ordering::Relaxed) != cur_fps {
+                                break;
+                            }
+                            if !consuming && active.as_ref().is_some_and(|a| a.load(Ordering::Relaxed)) {
+                                break;
+                            }
+                            let step = left.min(Duration::from_millis(10));
+                            std::thread::sleep(step);
+                            left = left.saturating_sub(step);
                         }
                     }
-                    ScreenTarget::SystemAudio => break,
                 }
+                drop(capturer);
+            })
+            .ok();
 
-                let wait = if consuming { interval } else { idle_interval };
-                let elapsed = tick_start.elapsed();
-                if let Some(rem) = wait.checked_sub(elapsed) {
-                    let mut left = rem;
-                    while !left.is_zero() && !stop.load(Ordering::Relaxed) {
-                        let step = left.min(Duration::from_millis(25));
-                        std::thread::sleep(step);
-                        left = left.saturating_sub(step);
-                    }
-                }
-            }
-        });
-
-        Self { cancelled, _loopback: None }
+        Self { cancelled, fps, max_w, max_h, thread, _loopback: None }
     }
 }
 
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        self._loopback.take();
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
     }
 }
 
 pub struct AvCapture {
     cancelled: Arc<AtomicBool>,
     video: bool,
+    thread: Option<std::thread::JoinHandle<()>>,
     _audio: Option<platform::audio_win::AudioCapture>,
 }
 
@@ -221,44 +259,47 @@ impl AvCapture {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let wanted = device_id.to_string();
-        let _ = std::thread::Builder::new().name("phoenix-live-camera".into()).spawn(move || {
-            platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
-            while !stop.load(Ordering::Relaxed) {
-                if !active.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(100));
-                    continue;
-                }
-                match platform::media_win::CameraReader::open(&wanted) {
-                    Ok(mut reader) => {
-                        log::info!("Camera opened: {wanted}");
-                        while !stop.load(Ordering::Relaxed) {
-                            if !active.load(Ordering::Relaxed) {
-                                std::thread::sleep(Duration::from_millis(100));
-                                continue;
-                            }
-                            match reader.read_frame() {
-                                Ok(Some(frame)) => slot.publish(frame),
-                                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                                Err(e) => {
-                                    log::warn!("Camera read error ({wanted}): {e}");
-                                    break;
+        let thread = std::thread::Builder::new()
+            .name("phoenix-live-camera".into())
+            .spawn(move || {
+                platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
+                while !stop.load(Ordering::Relaxed) {
+                    if !active.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(25));
+                        continue;
+                    }
+                    match platform::media_win::CameraReader::open(&wanted) {
+                        Ok(mut reader) => {
+                            log::info!("Camera opened: {wanted}");
+                            while !stop.load(Ordering::Relaxed) {
+                                if !active.load(Ordering::Relaxed) {
+                                    std::thread::sleep(Duration::from_millis(25));
+                                    continue;
+                                }
+                                match reader.read_frame() {
+                                    Ok(Some(frame)) => slot.publish(frame),
+                                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                                    Err(e) => {
+                                        log::warn!("Camera read error ({wanted}): {e}");
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        Err(e) => {
+                            log::warn!("Camera open error ({wanted}): {e}; retrying");
+                        }
                     }
-                    Err(e) => {
-                        log::warn!("Camera open error ({wanted}): {e}; retrying");
+                    for _ in 0..80 {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
                     }
                 }
-                for _ in 0..20 {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        });
-        Self { cancelled, video: true, _audio: None }
+            })
+            .ok();
+        Self { cancelled, video: true, thread, _audio: None }
     }
 
     pub fn microphone(device_id: Option<&str>, input: Arc<AudioInput>) -> Self {
@@ -268,7 +309,7 @@ impl AvCapture {
             false,
             move |samples, ch, rate| push_audio(&input, samples, ch, rate),
         );
-        Self { cancelled, video: false, _audio: Some(capture) }
+        Self { cancelled, video: false, thread: None, _audio: Some(capture) }
     }
 
     pub fn needs_restart(&self, _follow_default: bool) -> bool {
@@ -283,5 +324,11 @@ impl AvCapture {
 impl Drop for AvCapture {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        self._audio.take();
+        if let Some(handle) = self.thread.take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
     }
 }

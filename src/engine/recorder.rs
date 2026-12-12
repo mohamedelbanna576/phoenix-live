@@ -1130,7 +1130,11 @@ mod tests {
         use crate::config::{EncoderKind, H264Profile, RateControl};
         use crate::engine::sys::{BufferPool, ColorMatrix};
         use crate::engine::video_encoder::{VideoEncoder, VideoEncoderConfig};
+        #[cfg(target_os = "macos")]
         use objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        #[cfg(not(target_os = "macos"))]
+        #[allow(non_upper_case_globals)]
+        const kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: u32 = 0;
         let pool = BufferPool::new(320, 180, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, ColorMatrix::Bt709).unwrap();
         let frame = pool.next().unwrap();
         let mut packets = Vec::new();

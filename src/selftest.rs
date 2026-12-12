@@ -349,7 +349,8 @@ pub fn run(args: &[String]) -> i32 {
     }
     engine.stop_stream();
     engine.stop_record();
-    engine.wait_for_outputs();
+    engine.shutdown();
+    engine.wait_for_shutdown();
     let s = engine.stats();
     if let Some(err) = s.record_error {
         eprintln!("FALLO grabación: {err}");

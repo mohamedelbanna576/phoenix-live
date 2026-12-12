@@ -2,9 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub use platform::cf::{as_cfdict, dict, set_bool};
-#[cfg(target_os = "macos")]
-pub use platform::cv::{BufferPool, ColorMatrix};
-pub use platform::cv::PixelBuffer;
+pub use platform::cv::{BufferPool, ColorMatrix, PixelBuffer};
 
 /// Ejecuta `f` dentro de un `autoreleasepool` en macOS (en Windows es directo).
 #[inline]
