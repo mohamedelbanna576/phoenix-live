@@ -9,9 +9,27 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  validate:
+    name: Check release version and web scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check JavaScript
+        run: |
+          node --check web/main.js
+          node --check web/signal.js
+      - name: Match release tag to Cargo version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Expected tag v$VERSION, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+
   build-windows:
     name: Windows (x64)
     runs-on: windows-latest
@@ -28,6 +46,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PhoenixLive-windows-x64
+          if-no-files-found: error
           path: |
             dist/PhoenixLive.exe
             dist/PhoenixLive-*-windows-x64.zip
@@ -35,14 +54,14 @@ jobs:
 
   build-macos:
     name: macOS (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build Phoenix Live (macOS)
-        run: ./scripts/bundle.sh --no-install
+        run: sh ./scripts/bundle.sh --no-install
 
       - name: Zip macOS bundle
         run: |
@@ -55,14 +74,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PhoenixLive-macos-arm64
+          if-no-files-found: error
           path: |
             dist/PhoenixLive-*-macos-arm64.zip
             dist/PhoenixLive-*-macos-arm64.zip.sha256
 
   release:
     name: Publish GitHub Release
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos]
+    needs: [validate, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -77,4 +99,7 @@ jobs:
             artifacts/PhoenixLive.exe
             artifacts/*.zip
             artifacts/*.sha256
+          # Preserve notarized macOS assets already published by scripts/release.sh.
+          overwrite_files: false
+          fail_on_unmatched_files: true
           generate_release_notes: true

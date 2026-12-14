@@ -1,4 +1,5 @@
-//! Windows browser source placeholder (renders a crisp info overlay when added).
+//! Web capture is unavailable on Windows. Never draw a browser URL (it may
+//! include a private overlay token) into the preview, recording or stream.
 
 use super::capture::FrameSlot;
 use crate::config::BrowserSource;
@@ -8,15 +9,16 @@ use std::sync::atomic::AtomicBool;
 pub struct BrowserCapture;
 
 impl BrowserCapture {
-    pub fn start(source: &BrowserSource, slot: Arc<FrameSlot>, _active: Arc<AtomicBool>) -> Self {
-        let label = if source.url.is_empty() {
-            "Browser source".to_string()
-        } else {
-            format!("Browser: {}", source.url)
-        };
-        if let Some(frame) = platform::cg::render_text_bgra(&label, "Segoe UI", 28.0, false, 0xE6E8EE, Some(source.width.max(320))) {
-            slot.publish(frame);
-        }
+    pub fn start(_source: &BrowserSource, _slot: Arc<FrameSlot>, _active: Arc<AtomicBool>) -> Self {
         Self
     }
+}
+
+#[cfg(test)]
+#[test]
+fn browser_placeholder_never_publishes_private_urls() {
+    let source = BrowserSource { url: "https://example.com/overlay?token=private".into(), ..BrowserSource::default() };
+    let slot = Arc::<FrameSlot>::default();
+    let _capture = BrowserCapture::start(&source, slot.clone(), Arc::new(AtomicBool::new(true)));
+    assert!(slot.get().is_none());
 }

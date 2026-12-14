@@ -263,6 +263,9 @@ pub enum EncoderKind {
 }
 
 impl EncoderKind {
+    #[cfg(target_os = "windows")]
+    pub const ALL: [EncoderKind; 2] = [EncoderKind::H264Hardware, EncoderKind::H264Software];
+    #[cfg(not(target_os = "windows"))]
     pub const ALL: [EncoderKind; 3] =
         [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
 
@@ -375,9 +378,10 @@ impl RecordQuality {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordCodec {
     /// HEVC (H.265) por hardware: mejor definición en texto y archivos más pequeños.
-    #[default]
+    #[cfg_attr(not(target_os = "windows"), default)]
     Hevc,
     /// H.264 por hardware: máxima compatibilidad en cualquier reproductor o app.
+    #[cfg_attr(target_os = "windows", default)]
     H264,
 }
 
@@ -546,7 +550,7 @@ impl Default for OutputSettings {
             audio_bitrate_kbps: 160,
             record_dir,
             record_quality: RecordQuality::High,
-            record_codec: RecordCodec::Hevc,
+            record_codec: RecordCodec::default(),
             auto_reconnect: true,
             // ≈10 minutos de reintentos (ver `output::retry_delay`).
             max_reconnect_attempts: 60,
@@ -1294,7 +1298,7 @@ impl SourceKind {
 
     /// Quitar el fondo sólo tiene sentido con una persona delante de la cámara.
     pub fn supports_background_removal(&self) -> bool {
-        matches!(self, SourceKind::Camera { .. } | SourceKind::Video { .. })
+        cfg!(target_os = "macos") && matches!(self, SourceKind::Camera { .. } | SourceKind::Video { .. })
     }
 
     pub fn type_label(&self) -> &'static str {
@@ -1879,6 +1883,16 @@ impl Config {
         if self.scenes.is_empty() {
             self.scenes.push(Scene::new(tr("Escena", "Scene")));
         }
+        // Media Foundation currently requests H.264 CBR on Windows, including
+        // for profiles imported from macOS or OBS.
+        #[cfg(target_os = "windows")]
+        {
+            if self.output.encoder.is_hevc() {
+                self.output.encoder = EncoderKind::H264Hardware;
+            }
+            self.output.record_codec = RecordCodec::H264;
+            self.output.rate_control = RateControl::Cbr;
+        }
         self.video.fps = self.video.fps.clamp(1, 120);
         self.video.width = self.video.width.clamp(160, 7680) & !1;
         self.video.height = self.video.height.clamp(90, 4320) & !1;
@@ -2207,6 +2221,24 @@ mod tests {
         assert_eq!(k.for_stream().key, "x", "sólo existe en Twitch");
     }
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_output_matches_media_foundation() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.output.record_codec, RecordCodec::H264);
+        assert!(!EncoderKind::ALL.contains(&EncoderKind::HevcHardware));
+        cfg.output.encoder = EncoderKind::HevcHardware;
+        cfg.output.record_codec = RecordCodec::Hevc;
+        cfg.output.rate_control = RateControl::Abr;
+        cfg.normalize();
+        assert_eq!(cfg.output.encoder, EncoderKind::H264Hardware);
+        assert_eq!(cfg.output.record_codec, RecordCodec::H264);
+        assert_eq!(cfg.output.rate_control, RateControl::Cbr);
+        cfg.output.encoder = EncoderKind::H264Software;
+        cfg.normalize();
+        assert_eq!(cfg.output.encoder, EncoderKind::H264Software);
+    }
 
     #[test]
     fn chat_sources_with_the_old_defaults_take_the_new_ones() {

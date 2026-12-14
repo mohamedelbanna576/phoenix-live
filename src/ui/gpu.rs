@@ -48,6 +48,10 @@ pub fn status_item(main: &Entity<MainView>, cx: &App) -> Stateful<Div> {
     };
     let tooltip = match found.first() {
         Some(f) => trf!("{}\nHaz clic para ver por qué y cómo arreglarlo.", "{}\nClick to see why and how to fix it.", f.title),
+        None if cfg!(target_os = "windows") => tr(
+            "Composición en la CPU. Haz clic para ver el codificador activo.",
+            "Compositing on the CPU. Click to see the active encoder.",
+        ).to_string(),
         None => tr(
             "Composición y codificación en la GPU.\nHaz clic para ver los detalles.",
             "Compositing and encoding on the GPU.\nClick for details.",
@@ -108,7 +112,7 @@ fn panel_body(main: &Entity<MainView>, cx: &App) -> Div {
     let level = gpu::level(&found);
     let theme = cx.theme();
     let summary = match level {
-        Level::Ok => tr("Todo se procesa en la GPU", "Everything runs on the GPU").to_string(),
+        Level::Ok => tr("Sin avisos", "No warnings").to_string(),
         _ if found.len() == 1 => tr("Hay 1 aviso", "1 warning").to_string(),
         _ => trf!("Hay {} avisos", "{} warnings", found.len()),
     };
@@ -159,10 +163,8 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
             .when_some(level, |el, level| el.child(dot(level, cx)))
     };
     let (composition, composition_level) = match &s.gpu.renderer {
-        Renderer::Metal { name, .. } => {
-            let api = if cfg!(target_os = "macos") { "Metal" } else { "Windows" };
-            (format!("{api} · {name}"), Level::Ok)
-        }
+        Renderer::Metal { .. } if cfg!(target_os = "windows") => ("CPU · BGRA".into(), Level::Ok),
+        Renderer::Metal { name, .. } => (format!("Metal · {name}"), Level::Ok),
         Renderer::Pending => (tr("Sin componer todavía", "Not compositing yet").into(), Level::Ok),
         Renderer::Failed => (tr("Sin GPU: no se pudo inicializar el compositor", "No GPU: could not initialize the compositor").into(), Level::Bad),
     };
@@ -224,20 +226,25 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
             Some(composition_level),
         ))
         .children(encoder_rows)
-        .child(row(tr("Uso de GPU", "GPU usage"), usage.0, usage.1))
-        .child(row(tr("Temperatura", "Temperature"), thermal.0.into(), Some(thermal.1)))
-        .child(row(
-            tr("Bajo consumo", "Low Power Mode"),
-            if s.gpu.low_power_mode { tr("Activado", "On").into() } else { tr("Desactivado", "Off").into() },
-            Some(if s.gpu.low_power_mode { Level::Warn } else { Level::Ok }),
-        ))
+        .when(cfg!(target_os = "macos"), |el| {
+            el.child(row(tr("Uso de GPU", "GPU usage"), usage.0, usage.1))
+                .child(row(tr("Temperatura", "Temperature"), thermal.0.into(), Some(thermal.1)))
+                .child(row(
+                    tr("Bajo consumo", "Low Power Mode"),
+                    if s.gpu.low_power_mode { tr("Activado", "On").into() } else { tr("Desactivado", "Off").into() },
+                    Some(if s.gpu.low_power_mode { Level::Warn } else { Level::Ok }),
+                ))
+        })
 }
 
 fn encoder_name(kind: EncoderKind, status: Option<&EncoderStatus>) -> String {
     #[cfg(target_os = "windows")]
     {
-        let _ = (kind, status);
-        return "Media Foundation H.264".into();
+        match status.and_then(|s| s.hardware) {
+            Some(true) => "Media Foundation H.264 · hardware".into(),
+            Some(false) => "Media Foundation H.264 · CPU".into(),
+            None => kind.label().into(),
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {

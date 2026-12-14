@@ -1,15 +1,15 @@
 # Development
 
-Requires Windows 10/11 (64-bit) or macOS 14+ (Apple Silicon), and stable Rust.
+Use stable Rust on Windows 10/11 (64-bit) or macOS 14+ (Apple Silicon). For Windows, install the Visual Studio C++ build tools and Windows SDK.
 
 ```sh
 cargo run --release            # run
 cargo test                     # tests
 ./scripts/package-windows.ps1  # Windows: build dist/PhoenixLive.exe and zip package
-./scripts/bundle.sh            # macOS: build dist/Phoenix Live.app, sign and install
+sh ./scripts/bundle.sh         # macOS: build dist/Phoenix Live.app, sign and install
 python scripts/make-icon.py    # regenerate pixel-art Phoenix Live icons (.ico, .icns, .png)
-./scripts/licenses.sh          # regenerate THIRD_PARTY_LICENSES.md after changing dependencies
-./scripts/release.sh 0.4.0     # publish a macOS release
+sh ./scripts/licenses.sh       # regenerate THIRD_PARTY_LICENSES.md after changing dependencies
+sh ./scripts/release.sh 0.4.0  # publish a macOS release
 ```
 
 `bundle.sh` signs with the **Developer ID Application** certificate in your keychain, or else the first code-signing identity (or `PHOENIX_LIVE_SIGN_IDENTITY`), so macOS keeps camera, mic and screen permissions between builds. If Phoenix Live is open, the new build is installed as soon as you quit it.
@@ -32,13 +32,13 @@ Environment variables with the same names work too, at build time or at run time
 ## Releases
 
 ```sh
-./scripts/release.sh 0.2.0       # build, sign, notarize and publish v0.2.0
-./scripts/release.sh --dry-run   # only build and zip the current version in dist/
+sh ./scripts/release.sh 0.4.1     # example for a new, unused version
+sh ./scripts/release.sh --dry-run   # only build and zip the current version in dist/
 ```
 
-Releases are built and signed on the maintainer's Mac. No signing certificate or notarization key is stored on GitHub, and no CI builds releases.
+[GitHub Actions](../.github/workflows/build.yml) builds both platforms. Pushing a version tag matching `Cargo.toml` publishes the packages and SHA-256 files. The macOS build on a hosted runner is signed ad hoc and cannot pass the in-app updater’s Developer ID and notarization checks.
 
-`release.sh` commits `chore(release): v0.4.0` and runs `scripts/package.sh`, which signs the macOS app with the hardened runtime, notarizes it and staples the ticket. It then pushes the commit with the tag `v0.4.0` and creates the GitHub release with `PhoenixLive-X.Y.Z-macos-arm64.zip`, its SHA-256 and notes grouped from the conventional commits since the previous tag. On Windows, use `.\scripts\package-windows.ps1` or GitHub Actions.
+For a notarized build, run `sh ./scripts/release.sh X.Y.Z` on the maintainer’s Mac. The script builds, signs and notarizes the app, then pushes the commit and tag and creates a GitHub release with the signed ZIP, checksum and release notes. CI preserves existing assets when it adds the Windows build.
 
 It needs, on that Mac:
 
@@ -56,7 +56,9 @@ Without the certificate or the profile, `--dry-run` still builds an ad-hoc signe
 
 ### How the app updates
 
-The installed app asks GitHub (`mohamedelbanna576/phoenix-live`) for the latest release when it opens and every 6 hours (**Settings → General → Check for updates**, or **Phoenix Live → Check for Updates…**). If it's newer, an **Update** button shows up in the title bar. Clicking it (never while streaming or recording) downloads the zip, checks its SHA-256 and requires the app inside to be signed by the same Developer ID team and notarized by Apple, so neither GitHub nor the network can slip in another app. The app then quits and relaunches itself with `--finish-update`, which waits for it to close, swaps the new bundle into place in one atomic step (`renamex_np`) and opens it. The swap happens only after the app quits because macOS revokes the permissions of a running app whose bundle changes on disk. If the app can't be replaced from where it is (translocated or not writable), the button opens the release page instead.
+Update checks use the public GitHub API. Private releases require a signed-in browser and cannot be discovered automatically. Windows release builds check for the x64 Windows package and open the release page for manual installation.
+
+On macOS, the installed app asks GitHub (`mohamedelbanna576/phoenix-live`) for the latest release when it opens and every 6 hours (**Settings → General → Check for updates**, or **Phoenix Live → Check for Updates…**). If it's newer, an **Update** button shows up in the title bar. Clicking it (never while streaming or recording) downloads the zip, checks its SHA-256 and requires the app inside to be signed by the same Developer ID team and notarized by Apple, so neither GitHub nor the network can slip in another app. The app then quits and relaunches itself with `--finish-update`, which waits for it to close, swaps the new bundle into place in one atomic step (`renamex_np`) and opens it. The swap happens only after the app quits because macOS revokes the permissions of a running app whose bundle changes on disk. If the app can't be replaced from where it is (translocated or not writable), the button opens the release page instead.
 
 The profile remembers the last version that opened it (`last_version`). When a newer one opens it, the app reads the notes of every release in between from GitHub and shows them as a timeline, so skipping versions loses nothing. Profiles saved before that field existed count as coming from 0.4.0. Without network, it tries again the next time.
 
@@ -139,4 +141,4 @@ Every visible string carries both languages next to the code that uses it: `tr("
 
 ## Third-party licenses
 
-[`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) lists the licenses of every Rust crate in the app, the Lucide icons (ISC) and the trademark notice for platform logos; `bundle.sh` copies it into the app. Regenerate it with `./scripts/licenses.sh` (needs `cargo install --locked cargo-about --features cli`). `vendor/gpui-pre` is a copy of GPUI (Apache-2.0) with the changes described in its `PATCHES.md`.
+[`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) lists the licenses of every Rust crate in the app, the Lucide icons (ISC) and the trademark notice for platform logos; `bundle.sh` copies it into the app. Regenerate it with `sh ./scripts/licenses.sh` (needs `cargo install --locked cargo-about --features cli`). `vendor/gpui-pre` is a copy of GPUI (Apache-2.0) with the changes described in its `PATCHES.md`.

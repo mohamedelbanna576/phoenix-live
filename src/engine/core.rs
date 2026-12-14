@@ -1801,6 +1801,9 @@ impl LiveActivity {
 }
 
 fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
+    // The compositor processes and can release Media Foundation transforms created on another thread.
+    #[cfg(target_os = "windows")]
+    let _com = platform::audio_win::ComGuard::init();
     // Cada frame tiene plazo: sin QoS interactiva el `sleep` hasta el siguiente
     // tick despierta ~2 ms tarde por la holgura de temporizadores de macOS.
     platform::process::set_thread_qos(platform::process::ThreadQos::UserInteractive);

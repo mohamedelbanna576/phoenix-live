@@ -35,7 +35,7 @@ notify() {
 
 # Todo lo que toca /Applications o dist/pending va bajo un candado: una instalación a mano y
 # el que espera al cierre no se pisan.
-locked() { mkdir -p "$PENDING_DIR"; lockf -k "$PENDING_DIR/.lock" "$SELF" --locked "$@"; }
+locked() { mkdir -p "$PENDING_DIR"; lockf -k "$PENDING_DIR/.lock" /bin/sh "$SELF" --locked "$@"; }
 
 install_pending() {
 	[ -d "$PENDING" ] || return $NOTHING
@@ -71,7 +71,7 @@ start_waiter() {
 	if [ -f "$WAITER_PID" ] && kill -0 "$(cat "$WAITER_PID")" 2>/dev/null; then return 0; fi
 	# En su propia sesión (setsid): que no muera con la terminal que lo lanzó.
 	nohup /usr/bin/python3 -I -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
-		"$SELF" --wait >>"$PENDING_DIR/wait.log" 2>&1 </dev/null &
+		/bin/sh "$SELF" --wait >>"$PENDING_DIR/wait.log" 2>&1 </dev/null &
 	echo $! >"$WAITER_PID"
 }
 

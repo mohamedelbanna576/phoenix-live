@@ -21,7 +21,9 @@
     live: false,
     hitUntil: 0,
   }));
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  let still = motion.matches;
+  hero.classList.add("has-signal");
 
   // El icono de Phoenix Live (scripts/make-icon.py): fénix pixel-art en llamas.
   const ART = [
@@ -105,7 +107,7 @@
       const maxI = Math.max(minI, Math.floor((W / 2 - w / 2 - 10) / pitch));
       const minJ = Math.ceil((bandTop + tile / 2 - cy) / pitch);
       const maxJ = Math.max(minJ, Math.floor((bandBottom - h + tile / 2 - cy) / pitch));
-      const j = clamp(rx.fy, minJ, maxJ);
+      let j = clamp(rx.fy, minJ, maxJ);
       const side = Math.sign(rx.fx);
       const gap = pitch * 0.35;
       const box = (i) => {
@@ -119,7 +121,18 @@
       const tries = [];
       for (let a = want; a <= maxI; a++) tries.push(a);
       for (let a = want - 1; a >= minI; a--) tries.push(a);
-      const i = side * (tries.find((a) => !overlaps(box(side * a))) ?? want);
+      // Si no cabe en la fila, probar las filas más cercanas a la preferida.
+      let column;
+      const preferred = j;
+      for (let offset = 0; offset <= maxJ - minJ && column === undefined; offset++) {
+        for (const row of [preferred + offset, preferred - offset]) {
+          if (row < minJ || row > maxJ) continue;
+          j = row;
+          column = tries.find((a) => !overlaps(box(side * a)));
+          if (column !== undefined) break;
+        }
+      }
+      const i = side * (column ?? want);
       const x = cx + i * pitch;
       const y = cy + j * pitch;
       rx.d = Math.hypot(i, j);
@@ -330,21 +343,29 @@
     });
   }
 
+  function updateMotion() {
+    still = motion.matches;
+    if (still) {
+      stop();
+      pointerAlpha = 0;
+      receivers.forEach(goLive);
+      draw(STILL_T);
+    } else {
+      run();
+    }
+  }
+
   layout();
-  if (still) {
-    receivers.forEach(goLive);
-    draw(STILL_T);
-  } else {
-    draw(0);
-    run();
+  updateMotion();
+  motion.addEventListener?.("change", updateMotion);
+  if ("IntersectionObserver" in window) {
     new IntersectionObserver(([entry]) => {
       onScreen = entry.isIntersecting;
       onScreen ? run() : stop();
     }).observe(hero);
-    document.addEventListener("visibilitychange", () => (document.hidden ? stop() : run()));
   }
-
-  new ResizeObserver(relayout).observe(copy);
+  document.addEventListener("visibilitychange", () => (document.hidden ? stop() : run()));
+  if ("ResizeObserver" in window) new ResizeObserver(relayout).observe(copy);
   addEventListener("resize", relayout);
   document.addEventListener("langchange", relayout);
   document.fonts?.ready.then(relayout);

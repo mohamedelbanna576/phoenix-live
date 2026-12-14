@@ -1024,10 +1024,11 @@ impl SettingsView {
                 [
                     row(
                         tr("Codificador", "Encoder"),
-                        Some(tr(
-                            "Hardware = mínimo uso de CPU. HEVC sólo en plataformas con Enhanced RTMP (YouTube).",
-                            "Hardware = minimal CPU use. HEVC only on platforms with Enhanced RTMP (YouTube).",
-                        )),
+                        Some(if cfg!(target_os = "windows") {
+                            tr("Usa H.264 por hardware para reducir el uso de CPU.", "Use hardware H.264 to reduce CPU usage.")
+                        } else {
+                            tr("HEVC sólo en plataformas con Enhanced RTMP (YouTube).", "HEVC requires Enhanced RTMP support (YouTube).")
+                        }),
                         choice(
                             "encoder",
                             main,
@@ -1049,7 +1050,7 @@ impl SettingsView {
                             main,
                             RateControl::ALL.iter().map(|e| (e.label().to_string(), *e)).collect(),
                             out.rate_control,
-                            false,
+                            cfg!(target_os = "windows"),
                             |m, v, cx| {
                                 m.config.output.rate_control = v;
                                 m.settings_changed(cx);
@@ -1380,6 +1381,11 @@ impl SettingsView {
             RecordCodec::H264 => "H.264",
         };
         let summary = match quality {
+            RecordQuality::High | RecordQuality::Indistinguishable if cfg!(target_os = "windows") => trf!(
+                "Usa un codificador {codec_name} independiente para grabar a {}×{} y {} fps.",
+                "Uses a separate {codec_name} encoder to record at {}×{} and {} fps.",
+                m.config.video.width, m.config.video.height, m.config.video.fps,
+            ),
             RecordQuality::High => trf!(
                 "Usa un codificador {codec_name} por hardware propio con calidad constante alta ({}×{} {} fps): texto y detalles nítidos sin depender del bitrate de emisión.",
                 "Uses its own {codec_name} hardware encoder at high constant quality ({}×{} {} fps): sharp text and detail regardless of the stream bitrate.",
@@ -1442,7 +1448,7 @@ impl SettingsView {
                         ),
                         row(
                             tr("Códec", "Codec"),
-                            Some(tr(
+                            cfg!(target_os = "macos").then_some(tr(
                                 "HEVC da mejor nitidez en texto y archivos más ligeros. H.264 ofrece la máxima compatibilidad.",
                                 "HEVC gives sharper text and smaller files. H.264 offers the widest compatibility.",
                             )),
@@ -1451,7 +1457,7 @@ impl SettingsView {
                                 &main,
                                 RecordCodec::ALL.iter().map(|c| (c.label().to_string(), *c)).collect(),
                                 codec,
-                                quality == RecordQuality::SameAsStream,
+                                cfg!(target_os = "windows") || quality == RecordQuality::SameAsStream,
                                 |m, v, cx| {
                                     m.config.output.record_codec = v;
                                     m.settings_changed(cx);
@@ -1563,8 +1569,8 @@ impl SettingsView {
         app_rows.push(row(
             tr("Buscar actualizaciones", "Check for updates"),
             Some(tr(
-                "Al abrir la app y cada 6 horas. Si hay una versión nueva, sale un botón para instalarla arriba a la derecha; nunca se instala sola.",
-                "When the app opens and every 6 hours. If there's a new version, a button to install it shows up at the top right; it never installs on its own.",
+                "Al abrir la app y cada 6 horas. Si hay una versión nueva, verás un botón arriba a la derecha. La instalación es manual.",
+                "At startup and every 6 hours. An Update button appears at the top right when a version is available. You choose when to install it.",
             )),
             Switch::new("check-updates")
                 .checked(check_updates)

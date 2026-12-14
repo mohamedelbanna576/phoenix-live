@@ -25,7 +25,7 @@ if [ -z "${PHOENIX_LIVE_TWITCH_CLIENT_ID:-}" ] && ! grep -Eq '^PHOENIX_LIVE_TWIT
 	echo "Aviso: falta PHOENIX_LIVE_TWITCH_CLIENT_ID (en el entorno o en .env.local)" >&2
 fi
 
-./scripts/bundle.sh --no-install
+sh ./scripts/bundle.sh --no-install
 
 DEVID=$(security find-identity -v -p codesigning | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Developer ID Application.*/\1/p' | head -1)
 PROFILE=${PHOENIX_LIVE_NOTARY_PROFILE:-phoenix-live}
@@ -73,7 +73,7 @@ section() {
 section feat "New"
 section fix "Fixes"
 section perf "Performance"
-printf '## Install\n\n- **Windows**: Unzip and run **phoenix-live.exe** (Windows 10/11 64-bit).\n- **macOS**: Unzip and move **Phoenix Live** to Applications (macOS 14+ on Apple Silicon).\n' >> "$NOTES"
+printf '## Install\n\n- **Windows**: Unzip and run **PhoenixLive.exe** (Windows 10/11 64-bit).\n- **macOS**: Unzip and move **Phoenix Live** to Applications (macOS 14+ on Apple Silicon).\n' >> "$NOTES"
 
 echo "Paquete: $ZIP"
 echo "Notas: $NOTES"

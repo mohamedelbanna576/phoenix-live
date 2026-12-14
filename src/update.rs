@@ -143,7 +143,8 @@ fn newer_release(release: GitHubRelease, current: &Version) -> Result<Option<Rel
     if release.draft || release.prerelease || version <= *current {
         return Ok(None);
     }
-    let zip_name = format!("PhoenixLive-{version}-macos-arm64.zip");
+    let platform = if cfg!(target_os = "windows") { "windows-x64" } else { "macos-arm64" };
+    let zip_name = format!("PhoenixLive-{version}-{platform}.zip");
     let asset = |name: &str| release.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
     let missing = || anyhow!(trf!("La versión {version} no trae {zip_name}", "Version {version} has no {zip_name}"));
     Ok(Some(Release {
@@ -236,6 +237,9 @@ pub fn running_app() -> Option<PathBuf> {
 /// Por qué no se puede instalar encima de `app`; `None` si se puede. En esos
 /// casos sólo queda descargarla a mano desde la página de la release.
 pub fn install_blocker(app: Option<&Path>) -> Option<&'static str> {
+    if cfg!(target_os = "windows") {
+        return Some(tr("En Windows las actualizaciones se instalan manualmente.", "On Windows, updates are installed manually."));
+    }
     let Some(app) = app else {
         return Some(tr("Phoenix Live no se está ejecutando desde su app.", "Phoenix Live isn't running from its app."));
     };
@@ -507,11 +511,15 @@ mod tests {
 
     #[test]
     fn picks_newer_releases_with_their_zip() {
-        let zip = ["PhoenixLive-0.4.0-macos-arm64.zip", "PhoenixLive-0.4.0-macos-arm64.zip.sha256"];
+        let zip = if cfg!(target_os = "windows") {
+            ["PhoenixLive-0.4.0-windows-x64.zip", "PhoenixLive-0.4.0-windows-x64.zip.sha256"]
+        } else {
+            ["PhoenixLive-0.4.0-macos-arm64.zip", "PhoenixLive-0.4.0-macos-arm64.zip.sha256"]
+        };
         let release = newer_release(github("v0.4.0", &zip), &v("0.3.0")).unwrap().unwrap();
         assert_eq!(release.version, v("0.4.0"));
-        assert_eq!(release.zip_url, "https://example.com/PhoenixLive-0.4.0-macos-arm64.zip");
-        assert_eq!(release.sha256_url, "https://example.com/PhoenixLive-0.4.0-macos-arm64.zip.sha256");
+        assert_eq!(release.zip_url, format!("https://example.com/{}", zip[0]));
+        assert_eq!(release.sha256_url, format!("https://example.com/{}", zip[1]));
         assert_eq!(release.notes, "## New\n\n- something");
         assert!(newer_release(github("v0.4.0", &zip), &v("0.4.0")).unwrap().is_none(), "la misma");
         assert!(newer_release(github("v0.4.0", &zip), &v("0.5.0")).unwrap().is_none(), "una anterior");
@@ -525,10 +533,14 @@ mod tests {
     fn parses_the_github_answer() {
         let json = r#"{"tag_name":"v0.3.0","html_url":"https://github.com/mohamedelbanna576/phoenix-live/releases/tag/v0.3.0",
             "draft":false,"prerelease":false,"body":null,"assets":[
+            {"name":"PhoenixLive-0.3.0-windows-x64.zip","browser_download_url":"https://x/win"},
+            {"name":"PhoenixLive-0.3.0-windows-x64.zip.sha256","browser_download_url":"https://x/ws"},
             {"name":"PhoenixLive-0.3.0-macos-arm64.zip","browser_download_url":"https://x/z"},
             {"name":"PhoenixLive-0.3.0-macos-arm64.zip.sha256","browser_download_url":"https://x/s"}]}"#;
         let release: GitHubRelease = serde_json::from_str(json).unwrap();
-        assert_eq!(newer_release(release, &v("0.2.0")).unwrap().unwrap().notes, "");
+        let release = newer_release(release, &v("0.2.0")).unwrap().unwrap();
+        assert_eq!(release.notes, "");
+        assert_eq!(release.zip_url, if cfg!(target_os = "windows") { "https://x/win" } else { "https://x/z" });
     }
 
     #[test]
@@ -571,7 +583,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("phoenix-live-blocker-{}", std::process::id()));
         let app = dir.join(APP_NAME);
         std::fs::create_dir_all(&app).unwrap();
-        assert_eq!(install_blocker(Some(&app)), None);
+        assert_eq!(install_blocker(Some(&app)).is_some(), cfg!(target_os = "windows"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -581,7 +593,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod network_tests {
     use super::*;
 

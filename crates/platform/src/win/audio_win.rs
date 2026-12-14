@@ -27,12 +27,13 @@ pub struct AudioDeviceDesc {
     pub name: String,
 }
 
-struct ComGuard(bool);
+/// Thread-affine COM initialization, shared by the WASAPI and video workers.
+pub struct ComGuard(bool, std::marker::PhantomData<std::rc::Rc<()>>);
 impl ComGuard {
-    fn init() -> Self {
+    pub fn init() -> Self {
         // SAFETY: Standard per-thread COM initialization.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        Self(hr.is_ok())
+        Self(hr.is_ok(), std::marker::PhantomData)
     }
 }
 impl Drop for ComGuard {

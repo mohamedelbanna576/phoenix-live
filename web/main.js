@@ -16,9 +16,8 @@ const ES = {
   lead: "Una app nativa para Windows y macOS para emitir en YouTube, Twitch, Kick, TikTok, Instagram, X y Facebook al mismo tiempo. Rápida, ligera y en Rust.",
   download: "Descargar Phoenix Live",
   source: "Ver el código",
-  copy: "Copiar",
   version: "Versión",
-  requires: "Windows 10/11 (x64) y macOS 14+",
+  requires: "Windows 10/11 (x64) y macOS 14+ (Apple Silicon)",
   free: "Gratis y de código abierto",
   shotAlt: "Phoenix Live con un lienzo horizontal y otro vertical, emitiendo a YouTube, Twitch, Kick y TikTok",
   featuresTitle: "Qué hace",
@@ -31,14 +30,15 @@ const ES = {
   f4t: "El chat en pantalla",
   f4: "Muestra los últimos mensajes en el directo, o haz clic en uno para destacarlo con la foto de su autor.",
   f5t: "Sin croma",
-  f5: "Encuadre limpio de cámara y recorte de fondo sin pantallas verdes ni plugins pesados.",
+  f5: "En macOS, elimina el fondo de la cámara sin pantalla verde ni plugins adicionales.",
   f6t: "Grabaciones a prueba de cortes",
-  f6: "MP4 directamente de la emisión, sin codificar dos veces. El archivo se abre aunque se apague el equipo.",
+  f6: "Elige «Igual que la emisión» para grabar en MP4 sin codificar dos veces. El archivo se abre aunque se apague el equipo.",
   perfTitle: "Ligera por diseño",
   perfLead: "Medido frente a frente emitiendo la misma escena en 1080p30 (captura de pantalla, micro, logo y texto) hacia un servidor RTMP local. Rust nativo, DXGI Desktop Duplication y NVENC por hardware — sin Electron, sin Chromium y sin FFmpeg.",
   memory: "Memoria (RSS)",
   privateMem: "RAM privada",
   gpu: "Tiempo de GPU",
+  cpu: "CPU (1 núcleo)",
   appSize: "Tamaño",
   method: "Medido en Windows 11 (Core i7-13700H, RTX 4060 Laptop GPU), H.264 NVENC 1080p30 a 6000 kbps CBR hacia un servidor RTMP local, media de 60 segundos (2.129 fotogramas cada uno).",
   license: "Software libre bajo la GPL-3.0.",
@@ -100,40 +100,32 @@ const updateHeader = () => header.classList.toggle("scrolled", scrollY > 8);
 addEventListener("scroll", updateHeader, { passive: true });
 updateHeader();
 
-// Enlace directo al zip de la última versión y su número. Si GitHub no
-// responde, se quedan los enlaces a la página de la última release.
+// Sin un paquete compatible, conservar el enlace a la lista de versiones.
+function downloadAsset(assets) {
+  const ua = navigator.userAgent;
+  if (/Android|Mobile|iPhone|iPad|iPod/i.test(ua)) return;
+  if (/Windows NT/i.test(ua)) {
+    return assets.find((a) => a.name.endsWith("-windows-x64.zip"))
+      ?? assets.find((a) => a.name === "PhoenixLive.exe");
+  }
+  if (/Macintosh/i.test(ua) && navigator.maxTouchPoints <= 1) {
+    return assets.find((a) => a.name.endsWith("-macos-arm64.zip"));
+  }
+}
+
 fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } })
-  .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
+  .then((res) => (res.ok ? res.json() : null))
   .then((release) => {
-    const isWin = /Windows/i.test(navigator.userAgent);
-    const asset =
-      release.assets.find((a) =>
-        isWin ? a.name.endsWith("-windows-x64.zip") || a.name.endsWith(".exe") : a.name.endsWith("-macos-arm64.zip")
-      ) ?? release.assets.find((a) => a.name.endsWith(".zip") || a.name.endsWith(".exe"));
-    if (asset) for (const a of document.querySelectorAll("[data-download]")) a.href = asset.browser_download_url;
-    document.querySelector("[data-version]").textContent = release.tag_name.replace(/^v/, "");
+    if (!release?.tag_name || !Array.isArray(release.assets)) return;
+    const asset = downloadAsset(release.assets);
+    if (asset?.browser_download_url) {
+      for (const a of document.querySelectorAll("[data-download]")) a.href = asset.browser_download_url;
+    }
+    const version = document.querySelector("[data-version]");
+    version.textContent = release.tag_name.replace(/^v/, "");
+    version.parentElement.hidden = false;
   })
   .catch(() => {});
-
-// Copiar el comando de Homebrew: el icono pasa a un check un momento.
-const copyStatus = document.querySelector("[data-copy-status]");
-for (const button of document.querySelectorAll("[data-copy]")) {
-  let timer;
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(button.dataset.copy);
-    } catch {
-      return;
-    }
-    button.classList.add("done");
-    copyStatus.textContent = root.lang === "es" ? "Copiado" : "Copied";
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      button.classList.remove("done");
-      copyStatus.textContent = "";
-    }, 1600);
-  });
-}
 
 // Animaciones al hacer scroll: cada bloque entra una sola vez.
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -151,6 +143,7 @@ const targets = document.querySelectorAll("[data-reveal], [data-reveal-children]
 if (reduced || !("IntersectionObserver" in window)) {
   targets.forEach((el) => el.classList.add("in"));
 } else {
+  root.classList.add("js");
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -159,7 +152,7 @@ if (reduced || !("IntersectionObserver" in window)) {
         observer.unobserve(entry.target);
       }
     },
-    { rootMargin: "0px 0px -12% 0px", threshold: 0.15 },
+    { rootMargin: "0px 0px -12% 0px", threshold: 0 },
   );
   targets.forEach((el) => observer.observe(el));
 }

@@ -1167,6 +1167,16 @@ impl SourceEditor {
     }
 
     fn browser_rows(&self, browser: &BrowserSource, cx: &Context<Self>) -> Vec<Div> {
+        if cfg!(target_os = "windows") {
+            return vec![row(
+                tr("Navegador", "Browser"),
+                div().text_sm().child(tr(
+                    "Esta fuente sólo se muestra en macOS. En Windows, captura la ventana del navegador.",
+                    "This source only displays on macOS. On Windows, capture the browser window instead.",
+                )),
+                cx,
+            )];
+        }
         let Some(fields) = &self.browser else { return Vec::new() };
         let app: &App = cx;
         let muted = app.theme().muted_foreground;
@@ -1298,19 +1308,10 @@ impl SourceEditor {
                                     })),
                             ),
                     )
-                    .child(div().text_xs().text_color(muted).child(
-                        if cfg!(target_os = "macos") {
-                            tr(
-                                "Vision recorta a la persona en el Neural Engine. El recorte rápido gasta la mitad de CPU con bordes algo peores.",
-                                "Vision cuts out the person on the Neural Engine. Fast cutout uses half the CPU, with slightly rougher edges.",
-                            )
-                        } else {
-                            tr(
-                                "El recorte de fondo por IA está disponible en macOS; en Windows usa un croma o encuadre directo.",
-                                "AI background cutout is currently available on macOS; on Windows use framing or lighting.",
-                            )
-                        },
-                    )),
+                    .child(div().text_xs().text_color(muted).child(tr(
+                        "Vision recorta a la persona en el Neural Engine. El recorte rápido gasta la mitad de CPU con bordes algo peores.",
+                        "Vision cuts out the person on the Neural Engine. Fast cutout uses half the CPU, with slightly rougher edges.",
+                    ))),
                 app,
             ));
         }

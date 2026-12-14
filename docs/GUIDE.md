@@ -10,22 +10,22 @@ macOS asks for camera, microphone and screen recording permission the first time
 
 ## Shortcuts
 
-| Keys | Action |
-| --- | --- |
-| `⇧⌘S` | Start / stop streaming |
-| `⇧⌘R` | Start / stop recording |
-| `⌘1` … `⌘9` | Switch scene |
-| `⌘,` | Settings |
-| `⌘Z` / `⇧⌘Z` | Undo / redo |
-| `⌘C` / `⌘V` | Copy / paste a scene or source |
-| Arrows | Nudge the selected source |
-| `⌘+` / `⌘-` | Chat text size |
+| Windows | macOS | Action |
+| --- | --- | --- |
+| `Ctrl+Shift+S` | `⇧⌘S` | Start / stop streaming |
+| `Ctrl+Shift+R` | `⇧⌘R` | Start / stop recording |
+| `Ctrl+1` … `Ctrl+9` | `⌘1` … `⌘9` | Switch scene |
+| `Ctrl+,` | `⌘,` | Settings |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | `⌘Z` / `⇧⌘Z` | Undo / redo |
+| `Ctrl+C` / `Ctrl+V` | `⌘C` / `⌘V` | Copy / paste a scene or source |
+| Arrows | Arrows | Nudge the selected source |
+| `Ctrl++` / `Ctrl+-` | `⌘+` / `⌘-` | Chat text size |
 
 ## Destinations
 
 | Platform | Where to find the key | Notes |
 | --- | --- | --- |
-| YouTube | **Connect to YouTube**, or YouTube Studio → Go live | Supports HEVC |
+| YouTube | **Connect to YouTube**, or YouTube Studio → Go live | Supports HEVC on macOS |
 | Twitch | **Connect to Twitch**, or Creator Dashboard → Settings → Stream | Up to 8500 kbps. Enhanced Broadcasting optional |
 | Kick | Dashboard → Settings → Stream URL & Key | Use the server URL Kick gives you |
 | Instagram | instagram.com → Create → Live video | Vertical. Audio is sent at 44.1 kHz, as Instagram requires |
@@ -59,14 +59,14 @@ Turn it on in **Settings → Video** (1080×1920, 720×1280 or 4:5). It has its 
 
 ## Effects and sources
 
-- **Effects** for any source with an image: rounded or circular mask, border, shadow and **background removal** for cameras (no green screen).
+- **Effects** for any source with an image: rounded or circular mask, border, shadow and **background removal** for cameras on macOS (no green screen).
 - **Scenes** switch with a cut, fade or fade through black, from 150 ms to 1.5 s.
-- **Browser source**: any `http(s)` URL or local HTML file, with a transparent background and custom CSS, at 10–60 fps. It only runs while visible in some scene. Page audio is not captured.
+- **Browser source (macOS)** supports any `http(s)` URL or local HTML file, with a transparent background and custom CSS, at 10–60 fps. It only runs while visible in some scene. Page audio is not captured. On Windows, use **Window capture** with a browser window.
 - **Screen captures leave out macOS notifications** (banners and Notification Center), so a private message never shows up on stream or in a recording. You still see them. Turn it off in Settings → General.
 
 ## Recording
 
-`⇧⌘R` records to MP4 or FLV, reusing the stream's encoded video (no second encode). The MP4 is finalized every few minutes, so a crash or power cut keeps everything up to that point. Recording stops cleanly if less than 2 GB of disk space is left.
+Press `Ctrl+Shift+R` on Windows or `⇧⌘R` on macOS to record. Choose **Same as stream** under recording quality to reuse the video encoder. Higher quality settings use a separate encoder. The MP4 is finalized every few minutes, so a crash or power cut keeps everything up to that point. Recording stops cleanly if less than 2 GB of disk space is left.
 
 ## Staying live
 

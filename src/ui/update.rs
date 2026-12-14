@@ -68,16 +68,23 @@ impl Updater {
         Self { release: None, phase: Phase::Idle, auto, checking: false, app, blocker, main, window: None }
     }
 
-    /// Empieza a buscar versiones nuevas. Sólo desde la app instalada: con
-    /// `cargo run` y en las pruebas no se consulta GitHub si no se pide.
+    // En Windows se avisa en builds de distribución, pero se instala a mano.
+    fn can_auto_check(&self) -> bool {
+        self.app.is_some() || cfg!(all(target_os = "windows", not(debug_assertions), not(test)))
+    }
+
     pub fn start(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
         self.window = Some(window);
         self.whats_new(cx);
-        let Some(app) = self.app.clone() else { return };
-        if let Some(error) = update::take_failure() {
-            self.toast(Notification::warning(error).title(tr("No se pudo actualizar", "Couldn't update")), cx);
+        if !self.can_auto_check() {
+            return;
         }
-        cx.background_spawn(async move { update::clean_leftovers(&app) }).detach();
+        if let Some(app) = self.app.clone() {
+            if let Some(error) = update::take_failure() {
+                self.toast(Notification::warning(error).title(tr("No se pudo actualizar", "Couldn't update")), cx);
+            }
+            cx.background_spawn(async move { update::clean_leftovers(&app) }).detach();
+        }
         cx.spawn(async move |this, cx| {
             let mut wait = FIRST_CHECK;
             loop {
@@ -98,7 +105,7 @@ impl Updater {
 
     pub fn set_auto(&mut self, on: bool, cx: &mut Context<Self>) {
         self.auto = on;
-        if on && self.release.is_none() && self.app.is_some() {
+        if on && self.release.is_none() && self.can_auto_check() {
             self.check(false, cx);
         }
     }

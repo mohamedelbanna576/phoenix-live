@@ -8,7 +8,7 @@ use std::path::Path;
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MSH264EncoderMFT, ICodecAPI, IMFActivate, IMFAttributes, IMFMediaEventGenerator, IMFMediaSource,
     IMFSourceReader, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput,
-    METransformNeedInput, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+    METransformDrainComplete, METransformNeedInput, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
@@ -18,8 +18,9 @@ use windows::Win32::Media::MediaFoundation::{
     MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFAudioFormat_Float, MFCreateAttributes, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFCreateSourceReaderFromMediaSource, MFCreateSourceReaderFromURL,
     MFEnumDeviceSources, MFMediaType_Audio, MFMediaType_Video, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoFormat_RGB32,
     MFVideoInterlace_Progressive, eAVEncH264VProfile_Base, eAVEncH264VProfile_High, eAVEncH264VProfile_Main,
@@ -366,9 +367,10 @@ impl VideoFileReader {
 /// and falls back cleanly to Microsoft's software MFT (`CLSID_MSH264EncoderMFT`).
 /// Accepts NV12 frames and outputs AVCC-formatted NALUs + `avcC` decoder config record.
 pub struct H264Encoder {
+    // Keep the activation alive until its asynchronous worker has been shut down.
+    activation: Option<IMFActivate>,
     mft: IMFTransform,
     event_gen: Option<IMFMediaEventGenerator>,
-    hardware: bool,
     provides_samples: bool,
     pending_inputs: usize,
     width: u32,
@@ -389,7 +391,23 @@ impl Drop for H264Encoder {
         // SAFETY: Gracefully tears down MFT streaming session and releases GPU encoder slot.
         unsafe {
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            // A flush can discard samples while NVENC still has callbacks queued.
+            // Wait for the asynchronous transform to finish before releasing it.
+            if !self.drain_for_shutdown() {
+                let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            }
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            // Release the hardware session before dropping the transform and event generator.
+            if let Some(activation) = &self.activation {
+                // NVENC can still be returning from its work-queue callback after
+                // DrainComplete. Keep the transform alive through that last callback.
+                if self.event_gen.is_some() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if let Err(error) = activation.ShutdownObject() {
+                    log::warn!("H.264 MFT shutdown failed: {error}");
+                }
+            }
         }
     }
 }
@@ -488,7 +506,7 @@ unsafe fn try_open_hardware_h264(
     bps: u32,
     keyframe_sec: u32,
     mf_profile: u32,
-) -> Option<(IMFTransform, Option<IMFMediaEventGenerator>, bool, String)> {
+) -> Option<(IMFTransform, Option<IMFMediaEventGenerator>, IMFActivate, bool, String)> {
     // SAFETY: Enumerates and activates Media Foundation hardware H.264 encoder MFTs.
     unsafe {
         let out_reg = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
@@ -548,7 +566,7 @@ unsafe fn try_open_hardware_h264(
             };
             match configure_h264_mft(&mft, width, height, fps, bps, keyframe_sec, mf_profile) {
                 Ok((event_gen, provides_samples)) => {
-                    return Some((mft, event_gen, provides_samples, name));
+                    return Some((mft, event_gen, act, provides_samples, name));
                 }
                 Err(e) => {
                     log::warn!("Hardware H.264 MFT '{name}' unavailable ({e}); trying next encoder");
@@ -584,30 +602,30 @@ impl H264Encoder {
         };
 
         // SAFETY: Standard Media Foundation H.264 encoder MFT creation & stream type setup.
-        let (mft, event_gen, hardware, provides_samples) = unsafe {
+        let (mft, event_gen, activation, provides_samples) = unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if prefer_hardware
-                && let Some((mft, event_gen, provides_samples, name)) =
+                && let Some((mft, event_gen, activation, provides_samples, name)) =
                     try_open_hardware_h264(width, height, fps, bps, keyframe_sec, mf_profile)
             {
                 log::info!(
                     "H.264 encoder active: {name} (hardware=true, async={}, provides_samples={provides_samples})",
                     event_gen.is_some()
                 );
-                (mft, event_gen, true, provides_samples)
+                (mft, event_gen, Some(activation), provides_samples)
             } else {
                 let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)?;
                 let (event_gen, provides_samples) =
                     configure_h264_mft(&mft, width, height, fps, bps, keyframe_sec, mf_profile)?;
                 log::info!("H.264 encoder active: Microsoft Software H.264 MFT (hardware=false)");
-                (mft, event_gen, false, provides_samples)
+                (mft, event_gen, None, provides_samples)
             }
         };
 
         Ok(Self {
             mft,
             event_gen,
-            hardware,
+            activation,
             provides_samples,
             pending_inputs: 0,
             width,
@@ -622,7 +640,7 @@ impl H264Encoder {
     }
 
     pub fn is_hardware(&self) -> bool {
-        self.hardware
+        self.activation.is_some()
     }
 
     pub fn set_bitrate_kbps(&mut self, kbps: u32) -> bool {
@@ -633,6 +651,39 @@ impl H264Encoder {
                 return codec_api
                     .SetValue(&CODECAPI_AVENC_COMMON_MEAN_BIT_RATE, &VARIANT::from(bps))
                     .is_ok();
+            }
+        }
+        false
+    }
+
+    fn drain_for_shutdown(&mut self) -> bool {
+        let Some(events) = self.event_gen.clone() else { return false };
+        // Bound shutdown if a device is removed or the driver stops responding.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        // SAFETY: Exclusive access during Drop, after end-of-stream and before ShutdownObject.
+        unsafe {
+            if self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).is_err() {
+                return false;
+            }
+            while std::time::Instant::now() < deadline {
+                match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                    Ok(event) => {
+                        let kind = event.GetType().unwrap_or(0);
+                        if kind == METransformDrainComplete.0 as u32 {
+                            return true;
+                        }
+                        if kind == METransformHaveOutput.0 as u32 {
+                            // The output sinks have closed. Consume each pending sample once.
+                            if self.drain_one_output(0, &mut Vec::new()).is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => return false,
+                }
             }
         }
         false

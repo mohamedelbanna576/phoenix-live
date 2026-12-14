@@ -177,8 +177,8 @@ pub fn diagnose(
                 e.canvas.label().to_lowercase()
             ),
             why: trf!(
-                "Se pidió {} pero VideoToolbox informa de que no usa el codificador del chip: la CPU hace el trabajo.",
-                "{} was requested but VideoToolbox reports it is not using the chip's encoder: the CPU is doing the work.",
+                "Se pidió {} pero el codificador está usando la CPU.",
+                "{} was requested but the encoder is using the CPU.",
                 e.kind.label()
             ),
             fix: tr(

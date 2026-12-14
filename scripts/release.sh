@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 die() { echo "Error: $*" >&2; exit 1; }
 
 case ${1:-} in
---dry-run) exec ./scripts/package.sh ;;
+--dry-run) exec sh ./scripts/package.sh ;;
 "" | -*) die "uso: ./scripts/release.sh X.Y.Z  o  ./scripts/release.sh --dry-run" ;;
 esac
 VERSION=$1
@@ -58,7 +58,7 @@ undo() {
 trap 'status=$?; [ "$status" = 0 ] || undo' EXIT
 trap 'exit 130' INT TERM
 
-./scripts/package.sh
+sh ./scripts/package.sh
 xcrun stapler validate "dist/Phoenix Live.app" >/dev/null || die "la app no ha salido notarizada"
 
 ZIP="dist/PhoenixLive-$VERSION-macos-arm64.zip"

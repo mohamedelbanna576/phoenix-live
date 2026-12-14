@@ -24,7 +24,7 @@ try {
     $ExeSrc = Join-Path $TargetDir "release\phoenix-live.exe"
     $ExeDist = Join-Path $DistDir "PhoenixLive.exe"
     Copy-Item $ExeSrc $ExeDist -Force
-    Copy-Item $ExeSrc (Join-Path $StageDir "phoenix-live.exe") -Force
+    Copy-Item $ExeSrc (Join-Path $StageDir "PhoenixLive.exe") -Force
     Copy-Item (Join-Path $Root "LICENSE") $StageDir -Force
     Copy-Item (Join-Path $Root "NOTICE.md") $StageDir -Force
     Copy-Item (Join-Path $Root "TRADEMARKS.md") $StageDir -Force
