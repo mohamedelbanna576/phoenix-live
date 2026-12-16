@@ -391,6 +391,7 @@ pub struct H264Encoder {
     event_gen: Option<IMFMediaEventGenerator>,
     provides_samples: bool,
     pending_inputs: usize,
+    finished: bool,
     width: u32,
     height: u32,
     fps: u32,
@@ -409,12 +410,7 @@ impl Drop for H264Encoder {
     fn drop(&mut self) {
         // SAFETY: Gracefully tears down MFT streaming session and releases GPU encoder slot.
         unsafe {
-            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            // A flush can discard samples while NVENC still has callbacks queued.
-            // Wait for the asynchronous transform to finish before releasing it.
-            if !self.drain_for_shutdown() {
-                let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
-            }
+            let _ = self.finish();
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
             // Release the hardware session before dropping the transform and event generator.
             if let Some(activation) = &self.activation {
@@ -659,6 +655,7 @@ impl H264Encoder {
             activation,
             provides_samples,
             pending_inputs: 0,
+            finished: false,
             width,
             height,
             fps,
@@ -688,8 +685,24 @@ impl H264Encoder {
         false
     }
 
-    fn drain_for_shutdown(&mut self) -> bool {
-        let Some(events) = self.event_gen.clone() else { return false };
+    /// Finish once while the packet sink is still alive.
+    pub fn finish(&mut self) -> Vec<EncodedH264> {
+        let mut packets = Vec::new();
+        if !self.finished {
+            self.finished = true;
+            // SAFETY: exclusive access to the transform before its final shutdown.
+            unsafe {
+                let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                if !self.drain_for_shutdown(&mut packets) {
+                    log::warn!("H.264 drain incomplete, flushing remaining samples");
+                    let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+                }
+            }
+        }
+        packets
+    }
+
+    fn drain_for_shutdown(&mut self, packets: &mut Vec<EncodedH264>) -> bool {
         // Bound shutdown if a device is removed or the driver stops responding.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
         // SAFETY: Exclusive access during Drop, after end-of-stream and before ShutdownObject.
@@ -697,6 +710,16 @@ impl H264Encoder {
             if self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).is_err() {
                 return false;
             }
+            let Some(events) = self.event_gen.clone() else {
+                while std::time::Instant::now() < deadline {
+                    match self.drain_one_output(0, packets) {
+                        Ok(true) => continue,
+                        Ok(false) => return true,
+                        Err(_) => return false,
+                    }
+                }
+                return false;
+            };
             while std::time::Instant::now() < deadline {
                 match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
                     Ok(event) => {
@@ -705,8 +728,7 @@ impl H264Encoder {
                             return true;
                         }
                         if kind == METransformHaveOutput.0 as u32 {
-                            // The output sinks have closed. Consume each pending sample once.
-                            if self.drain_one_output(0, &mut Vec::new()).is_err() {
+                            if self.drain_one_output(0, packets).is_err() {
                                 return false;
                             }
                         }
@@ -825,6 +847,7 @@ impl H264Encoder {
     }
 
     pub fn encode(&mut self, frame: &PixelBuffer, pts_ms: u64, duration_ms: u64, force_keyframe: bool) -> Result<Vec<EncodedH264>> {
+        anyhow::ensure!(!self.finished, "encoder already finished");
         let buf = self.input_buffer(frame)?;
         let pts_100ns = (pts_ms as i64) * 10_000;
         let dur_100ns = (duration_ms.max(1) as i64) * 10_000;
@@ -1053,7 +1076,9 @@ mod tests {
             }
             packets += enc.encode(&frame, n as u64 * 33, 33, n == 0)?.len();
         }
-        anyhow::ensure!(enc.gpu.is_some() && packets >= 35, "only {packets} GPU packets");
+        packets += enc.finish().len();
+        assert!(enc.finish().is_empty());
+        anyhow::ensure!(enc.gpu.is_some() && packets == 45, "only {packets} GPU packets");
         Ok(())
     }
 

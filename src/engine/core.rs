@@ -1349,6 +1349,26 @@ impl Engine {
 
     pub fn stop_record(&self) -> Option<PathBuf> {
         let mut path = None;
+        // Keep the recorder attached until the last render reference releases
+        // its encoder. A shared live encoder must keep running after record stops.
+        #[cfg(target_os = "windows")]
+        let retiring = {
+            let mut retired = Vec::new();
+            let mut guard = self.inner.session.lock();
+            if let Some(session) = guard.as_mut() {
+                for slot in [&mut session.recording, &mut session.pipelines[0]] {
+                    let Some(pipeline) = slot.as_ref() else { continue };
+                    if pipeline.hub.broadcaster.read().is_some() {
+                        continue;
+                    }
+                    let Some(file) = pipeline.hub.recorder.read().as_ref().map(|r| r.path.clone()) else { continue };
+                    path = Some(file);
+                    session.audio.remove(&pipeline.hub);
+                    retired.push(slot.take());
+                }
+            }
+            retired
+        };
         let hubs: Vec<Arc<Hub>> = {
             let guard = self.inner.session.lock();
             guard.as_ref().map(|s| {
@@ -1363,6 +1383,8 @@ impl Engine {
         }
         *self.inner.record_started.lock() = None;
         self.end_idle_pipelines();
+        #[cfg(target_os = "windows")]
+        drop(retiring);
         self.inner.sync_captures();
         path
     }

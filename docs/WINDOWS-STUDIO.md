@@ -26,9 +26,18 @@ cargo test --workspace --locked -- --test-threads=1
 $env:PHOENIX_LIVE_D3D11 = "1"
 $env:PHOENIX_TEST_MEDIA = (Resolve-Path .\target\match\clip.mp4).Path
 cargo test -p phoenix-live-platform --locked -- --include-ignored --test-threads=1
-cargo test --locked repeated_publications_release_native_sessions -- --ignored
+$env:PHOENIX_LIVE_MP4_OUT = Join-Path (Get-Location) "target/studio-codec-change.mp4"
+cargo test --workspace --locked -- --include-ignored --skip network_tests --test-threads=1
+ffprobe -v error -show_entries stream=nb_frames,duration $env:PHOENIX_LIVE_MP4_OUT
+ffmpeg -v error -xerror -i $env:PHOENIX_LIVE_MP4_OUT -f null -
 ```
 
 The platform tests compare NV12 values against the CPU converter, check overlay boundaries, require encoded packets and decode audio and video. The window test creates a small white window and checks the center pixel. It targets only that test window.
 
 Before changing defaults, validate other GPU vendors, mixed adapters, game resizing and device loss. Repeat the [controlled benchmark](PERFORMANCE.md) on a release build before drawing conclusions about CPU usage.
+
+## Recording regression check
+
+A Windows test encodes 30 Main and 30 High profile H.264 frames in two successive encoder sessions and writes a single MP4. The original shutdown sequence discarded pending Media Foundation output. On the NVIDIA test machine the file contained 58 of the 60 submitted frames.
+
+The encoder now forwards delayed output to the sink before shutdown. The test requires 60 video samples across two sample descriptions. The corrected file contained 60 frames and decoded without FFmpeg errors. Recording-only sessions keep the writer attached through encoder shutdown. Stopping a recording on a shared live encoder leaves streaming active.

@@ -194,26 +194,7 @@ impl VideoEncoder {
         };
         match encoded {
             Ok(packets) => {
-                for pkt in packets {
-                    if let Some(avcc) = &pkt.avcc_header {
-                        (self.sink)(flv::video_sequence_header_track(avcc, false, self.track));
-                    }
-                    if let Some(mp) = flv::video_frame_track(
-                        pkt.avcc_nalus.len(),
-                        pkt.keyframe,
-                        pkt.pts_ms as u32,
-                        0,
-                        false,
-                        self.track,
-                        |dst| {
-                            dst.extend_from_slice(&pkt.avcc_nalus);
-                            true
-                        },
-                    ) {
-                        (self.sink)(mp);
-                        self.encoded.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
+                self.deliver(packets);
                 true
             }
             Err(err) => {
@@ -226,11 +207,43 @@ impl VideoEncoder {
         }
     }
 
+    fn deliver(&self, packets: Vec<platform::media_win::EncodedH264>) {
+        for pkt in packets {
+            if let Some(avcc) = &pkt.avcc_header {
+                (self.sink)(flv::video_sequence_header_track(avcc, false, self.track));
+            }
+            if let Some(mp) = flv::video_frame_track(
+                pkt.avcc_nalus.len(),
+                pkt.keyframe,
+                pkt.pts_ms as u32,
+                0,
+                false,
+                self.track,
+                |dst| {
+                    dst.extend_from_slice(&pkt.avcc_nalus);
+                    true
+                },
+            ) {
+                (self.sink)(mp);
+                self.encoded.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn frames_encoded(&self) -> u64 {
         self.encoded.load(Ordering::Relaxed)
     }
 
     pub fn frames_failed(&self) -> u64 {
         self.failed.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for VideoEncoder {
+    fn drop(&mut self) {
+        let pending = self.inner.get_mut().finish();
+        if !std::thread::panicking() {
+            self.deliver(pending);
+        }
     }
 }

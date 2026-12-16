@@ -1160,6 +1160,8 @@ mod tests {
         mp4.finish().unwrap();
         let bytes = mp4.w.into_inner();
         let (descriptions, stsc) = video_descriptions(&bytes);
+        #[cfg(target_os = "windows")]
+        assert_eq!(video_samples_in_moov(&bytes, 0), 60, "lost frames during encoder shutdown");
         assert_eq!(descriptions, 2, "Main y High tienen SPS distintos");
         assert_eq!(stsc.len(), 2);
         if let Some(path) = std::env::var_os("PHOENIX_LIVE_MP4_OUT") {
