@@ -87,10 +87,27 @@ jobs:
     needs: [validate, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Verify both packages and prepare release notes
+        id: notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          for PLATFORM in windows-x64 macos-arm64; do
+            ZIP="PhoenixLive-$VERSION-$PLATFORM.zip"
+            test -s "artifacts/$ZIP"
+            (cd artifacts && sha256sum --check "$ZIP.sha256")
+          done
+          unzip -p "artifacts/PhoenixLive-$VERSION-windows-x64.zip" PhoenixLive.exe | cmp - artifacts/PhoenixLive.exe
+          if test -s ".github/releases/$GITHUB_REF_NAME.md"; then
+            echo "path=.github/releases/$GITHUB_REF_NAME.md" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -102,4 +119,5 @@ jobs:
           # Preserve notarized macOS assets already published by scripts/release.sh.
           overwrite_files: false
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.path == '' }}

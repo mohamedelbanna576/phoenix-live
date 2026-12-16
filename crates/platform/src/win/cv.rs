@@ -134,6 +134,10 @@ impl PixelBuffer {
         let src = &self.0.bgra;
 
         if src_w == w && src_h == h {
+            type Converter = unsafe fn(&[u8], &[u8], &mut [u8], &mut [u8], &mut [u8]);
+            let convert: Converter = convert_rows;
+            #[cfg(target_arch = "x86_64")]
+            let convert: Converter = if is_x86_feature_detected!("avx2") { convert_rows_avx2 } else { convert };
             // Process 2 rows at a time to maximize L1 cache locality (read BGRA once for both Y and UV).
             for pair in 0..(h / 2) {
                 let row0 = pair * 2;
@@ -142,32 +146,8 @@ impl PixelBuffer {
                 let (y0, y1) = y_plane[row0 * w..(row0 + 2) * w].split_at_mut(w);
                 let uv = &mut uv_plane[pair * w..(pair + 1) * w];
 
-                for (col, (((c0, c1), (dy0, dy1)), duv)) in s0
-                    .chunks_exact(8)
-                    .zip(s1.chunks_exact(8))
-                    .zip(y0.chunks_exact_mut(2).zip(y1.chunks_exact_mut(2)))
-                    .zip(uv.chunks_exact_mut(2))
-                    .enumerate()
-                {
-                    let _ = col;
-                    let (b00, g00, r00) = (c0[0] as i32, c0[1] as i32, c0[2] as i32);
-                    let (b01, g01, r01) = (c0[4] as i32, c0[5] as i32, c0[6] as i32);
-                    let (b10, g10, r10) = (c1[0] as i32, c1[1] as i32, c1[2] as i32);
-                    let (b11, g11, r11) = (c1[4] as i32, c1[5] as i32, c1[6] as i32);
-
-                    // BT.709 limited-range luma
-                    dy0[0] = (((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16) as u8;
-                    dy0[1] = (((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16) as u8;
-                    dy1[0] = (((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16) as u8;
-                    dy1[1] = (((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16) as u8;
-
-                    // 2x2 averaged BT.709 limited-range chroma
-                    let b = (b00 + b01 + b10 + b11 + 2) >> 2;
-                    let g = (g00 + g01 + g10 + g11 + 2) >> 2;
-                    let r = (r00 + r01 + r10 + r11 + 2) >> 2;
-                    duv[0] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
-                    duv[1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
-                }
+                // SAFETY: The AVX2 implementation is selected only after CPU detection.
+                unsafe { convert(s0, s1, y0, y1, uv) };
             }
         } else {
             for row in 0..h {
@@ -218,5 +198,39 @@ impl BufferPool {
     pub fn next(&self) -> Option<PixelBuffer> {
         let len = (self.width as usize).checked_mul(self.height as usize)?.checked_mul(4)?;
         PixelBuffer::new_bgra(self.width as usize, self.height as usize, vec![0u8; len])
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn convert_rows_avx2(s0: &[u8], s1: &[u8], y0: &mut [u8], y1: &mut [u8], uv: &mut [u8]) {
+    convert_rows(s0, s1, y0, y1, uv);
+}
+
+#[inline(always)]
+fn convert_rows(s0: &[u8], s1: &[u8], y0: &mut [u8], y1: &mut [u8], uv: &mut [u8]) {
+    for (((c0, c1), (dy0, dy1)), duv) in s0
+        .chunks_exact(8)
+        .zip(s1.chunks_exact(8))
+        .zip(y0.chunks_exact_mut(2).zip(y1.chunks_exact_mut(2)))
+        .zip(uv.chunks_exact_mut(2))
+    {
+        let (b00, g00, r00) = (c0[0] as i32, c0[1] as i32, c0[2] as i32);
+        let (b01, g01, r01) = (c0[4] as i32, c0[5] as i32, c0[6] as i32);
+        let (b10, g10, r10) = (c1[0] as i32, c1[1] as i32, c1[2] as i32);
+        let (b11, g11, r11) = (c1[4] as i32, c1[5] as i32, c1[6] as i32);
+
+        // BT.709 limited-range luma
+        dy0[0] = (((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16) as u8;
+        dy0[1] = (((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16) as u8;
+        dy1[0] = (((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16) as u8;
+        dy1[1] = (((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16) as u8;
+
+        // 2x2 averaged BT.709 limited-range chroma
+        let b = (b00 + b01 + b10 + b11 + 2) >> 2;
+        let g = (g00 + g01 + g10 + g11 + 2) >> 2;
+        let r = (r00 + r01 + r10 + r11 + 2) >> 2;
+        duv[0] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128) as u8;
+        duv[1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
     }
 }

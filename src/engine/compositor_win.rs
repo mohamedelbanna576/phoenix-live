@@ -155,7 +155,11 @@ impl Compositor {
     }
 
     pub fn set_canvas(&mut self, width: u32, height: u32) {
-        self.canvas = (width.max(16) & !1, height.max(16) & !1);
+        let size = (width.max(16) & !1, height.max(16) & !1);
+        if self.canvas != size {
+            self.canvas = size;
+            self.last_render = None;
+        }
     }
 
     pub fn release_unused_pools(&mut self, _program: bool, _preview: bool) {}
@@ -398,10 +402,16 @@ impl Compositor {
         let keys = layer_keys(layers);
         if let Some((prev_keys, prev_size, prev_pv_size, prev_buf, prev_pv)) = &self.last_render
             && *prev_size == (dw, dh)
-            && *prev_pv_size == norm_preview
             && *prev_keys == keys
         {
-            return Some(PendingRender { buffer: prev_buf.clone(), preview: prev_pv.clone() });
+            // A preview resize must not invalidate the encoder's unchanged-frame cache.
+            if *prev_pv_size == norm_preview {
+                return Some(PendingRender { buffer: prev_buf.clone(), preview: prev_pv.clone() });
+            }
+            let buffer = prev_buf.clone();
+            let preview = norm_preview.and_then(|(pw, ph)| self.render_preview_from_output(&buffer, pw, ph));
+            self.last_render = Some((keys, (dw, dh), norm_preview, buffer.clone(), preview.clone()));
+            return Some(PendingRender { buffer, preview });
         }
         let buffer = rasterize_layers(layers, self.canvas, (dw, dh))?;
         let preview = norm_preview.and_then(|(pw, ph)| {
@@ -787,6 +797,15 @@ fn rasterize_layers(layers: &[Layer], canvas: (u32, u32), out_size: (u32, u32)) 
                 let r = ((*rgb >> 16) & 0xFF) as u8;
                 let g = ((*rgb >> 8) & 0xFF) as u8;
                 let b = (*rgb & 0xFF) as u8;
+                if !has_shape && opacity == 255 {
+                    for y in y0..y1 {
+                        let row = y * ow * 4;
+                        for pixel in dst[row + x0 * 4..row + x1 * 4].chunks_exact_mut(4) {
+                            pixel.copy_from_slice(&[b, g, r, 255]);
+                        }
+                    }
+                    continue;
+                }
                 for y in y0..y1 {
                     let row = y * ow * 4;
                     for x in x0..x1 {
@@ -836,7 +855,12 @@ fn rasterize_layers(layers: &[Layer], canvas: (u32, u32), out_size: (u32, u32)) 
                     let srow = &fdata[sy_px * fstride..sy_px * fstride + fw * 4];
                     let drow = &mut dst[y * ow * 4..(y + 1) * ow * 4];
 
-                    if !has_shape && opacity == 255 {
+                    if !has_shape && opacity == 255 && frame.is_opaque() {
+                        let pixels = drow[x0 * 4..x1 * 4].chunks_exact_mut(4);
+                        for (pixel, &offset) in pixels.zip(&x_map) {
+                            pixel.copy_from_slice(&srow[offset..offset + 4]);
+                        }
+                    } else if !has_shape && opacity == 255 {
                         for (i, &soff) in x_map.iter().enumerate() {
                             let dx = (x0 + i) * 4;
                             let sa = srow[soff + 3] as u32;
@@ -971,4 +995,45 @@ fn scale_opacity(a: &PixelBuffer, opacity: f32) -> Option<PixelBuffer> {
         out[i + 3] = 255;
     }
     PixelBuffer::new_bgra(w, h, out)
+}
+
+#[cfg(test)]
+#[test]
+fn preview_resizing_preserves_program_and_canvas_changes_invalidate_it() {
+    let mut compositor = Compositor::new(MetalResources { adapter_name: "test".into() });
+    compositor.set_canvas(64, 32);
+    let layer = compositor.full_layer(PixelBuffer::solid(64, 32, 0x1199de).unwrap(), 1.0);
+    let layers = [layer];
+    let a = compositor.submit_frame(&layers, Target::Program, Some((32, 16))).unwrap();
+    let b = compositor.submit_frame(&layers, Target::Program, Some((48, 24))).unwrap();
+    assert!(a.buffer.ptr_eq(&b.buffer));
+    assert_eq!(b.preview.unwrap().width(), 48);
+    assert_eq!(&b.buffer.bgra()[..4], &[0xde, 0x99, 0x11, 255]);
+    let c = compositor.submit_frame(&layers, Target::Preview(32, 16), None).unwrap();
+    compositor.set_canvas(128, 64);
+    let d = compositor.submit_frame(&layers, Target::Preview(32, 16), None).unwrap();
+    assert!(!c.buffer.ptr_eq(&d.buffer));
+    assert_eq!(&d.buffer.bgra()[124..128], &[0, 0, 0, 255]);
+}
+
+#[cfg(test)]
+#[test]
+fn nv12_matches_reference_with_padding_and_simd_tails() {
+    for width in [2, 14, 32, 34, 1920] {
+        let stride = width * 4 + 7;
+        let data: Vec<u8> = (0..stride * 2).map(|i| ((i * 113 + i / 7) % 256) as u8).collect();
+        let frame = PixelBuffer::new_bgra_strided(width, 2, stride, data).unwrap();
+        let nv12 = frame.to_nv12(width, 2);
+        for x in (0..width).step_by(2) {
+            let mut tile = Vec::new();
+            for row in [0, stride] {
+                tile.extend_from_slice(&frame.bgra()[row + 4 * x..row + 4 * x + 8]);
+            }
+            let expected = PixelBuffer::new_bgra(2, 2, tile).unwrap().to_nv12(2, 2);
+            for plane in 0..3 {
+                let i = plane * width + x;
+                assert_eq!(&nv12[i..i + 2], &expected[plane * 2..plane * 2 + 2]);
+            }
+        }
+    }
 }

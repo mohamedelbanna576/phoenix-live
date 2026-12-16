@@ -372,7 +372,7 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
         "active_scene": 201,
         "ui": {"language": "English"},
         "check_updates": False,
-        "last_version": "0.4.0",
+        "last_version": "0.4.1",
     }
     (pdir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
