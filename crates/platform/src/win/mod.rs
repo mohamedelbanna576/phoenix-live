@@ -4,6 +4,8 @@ pub mod aac;
 pub mod audio_win;
 pub mod cg;
 pub mod cv;
+pub mod d3d_compositor;
+pub mod d3d_device;
 pub mod fs;
 pub mod gpu_win;
 pub mod input;

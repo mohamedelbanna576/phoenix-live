@@ -1,8 +1,9 @@
 //! Windows displays, windows, GDI screen/window capture, and text rasterization.
 
-use super::cv::PixelBuffer;
+use super::cv::{BytesPool, PixelBuffer};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
@@ -367,7 +368,7 @@ impl DxgiDuplicator {
         }
     }
 
-    fn capture(&mut self, max_w: u32, max_h: u32) -> Result<DxgiOutcome, ()> {
+    fn capture(&mut self, max_w: u32, max_h: u32, pool: &Arc<BytesPool>) -> Result<DxgiOutcome, ()> {
         // SAFETY: Acquires a frame from IDXGIOutputDuplication, copies to CPU-readable staging texture, and releases frame.
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -401,7 +402,7 @@ impl DxgiDuplicator {
                 let base = mapped.pData.cast::<u8>();
 
                 let buf = if !base.is_null() && row_pitch >= w * 4 {
-                    let mut pixels = vec![0u8; dw * dh * 4];
+                    let mut pixels = pool.take(dw * dh * 4);
                     if dw == w && dh == h {
                         for y in 0..h {
                             let srow = std::slice::from_raw_parts(base.add(y * row_pitch).cast::<u32>(), w);
@@ -442,7 +443,6 @@ impl DxgiDuplicator {
 /// destructors inside `FlsCallback`/`DllMain` under the OS Loader Lock, which deadlocks D3D11/DXGI driver
 /// teardown when a capture thread exits (FPS change, scene switch, or app close). Owning `DisplayCapturer`
 /// as a regular local variable on the capture thread guarantees clean COM release before thread exit.
-#[derive(Default)]
 pub struct DisplayCapturer {
     dxgi: Option<DxgiDuplicator>,
     dxgi_retry_at: Option<Instant>,
@@ -451,11 +451,27 @@ pub struct DisplayCapturer {
     last_desktop: Option<(u32, u32, Vec<u8>)>,
     last_cursor: Option<(i32, i32, isize)>,
     last_target: Option<(String, u32, u32)>,
+    bytes_pool: Arc<BytesPool>,
+}
+
+impl Default for DisplayCapturer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DisplayCapturer {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            dxgi: None,
+            dxgi_retry_at: None,
+            dib: None,
+            cursor_dib: None,
+            last_desktop: None,
+            last_cursor: None,
+            last_target: None,
+            bytes_pool: BytesPool::new(4),
+        }
     }
 
     /// Captures a frame via DXGI Desktop Duplication when available, automatically seeding or
@@ -491,12 +507,20 @@ impl DisplayCapturer {
                 }
             }
             if let Some(dxgi) = self.dxgi.as_mut() {
-                match dxgi.capture(max_w, max_h) {
+                match dxgi.capture(max_w, max_h, &self.bytes_pool) {
                     Ok(DxgiOutcome::Pixels(dw, dh, mut pixels)) => {
                         if cursor {
-                            self.last_desktop = Some((dw, dh, pixels.clone()));
                             let cur = current_cursor_state(display);
                             self.last_cursor = cur;
+                            // Reuse the clean-desktop buffer in place (no per-frame 8.3 MB VirtualAlloc).
+                            match &mut self.last_desktop {
+                                Some((lw, lh, buf)) if *lw == dw && *lh == dh && buf.len() == pixels.len() => {
+                                    buf.copy_from_slice(&pixels);
+                                }
+                                slot => {
+                                    *slot = Some((dw, dh, pixels.clone()));
+                                }
+                            }
                             if cur.is_some() {
                                 overlay_cursor_on_bgra(
                                     &mut self.cursor_dib,
@@ -510,7 +534,13 @@ impl DisplayCapturer {
                             self.last_desktop = None;
                             self.last_cursor = None;
                         }
-                        if let Some(buf) = PixelBuffer::new_bgra_opaque(dw as usize, dh as usize, pixels) {
+                        if let Some(buf) = PixelBuffer::new_bgra_pooled(
+                            dw as usize,
+                            dh as usize,
+                            pixels,
+                            true,
+                            Arc::clone(&self.bytes_pool),
+                        ) {
                             return DisplayCapture::Frame(buf);
                         }
                     }
@@ -523,7 +553,8 @@ impl DisplayCapturer {
                             let cur = current_cursor_state(display);
                             if cur != self.last_cursor {
                                 self.last_cursor = cur;
-                                let mut pixels = clean.clone();
+                                let mut pixels = self.bytes_pool.take(clean.len());
+                                pixels.copy_from_slice(clean);
                                 if cur.is_some() {
                                     overlay_cursor_on_bgra(
                                         &mut self.cursor_dib,
@@ -533,7 +564,13 @@ impl DisplayCapturer {
                                         display,
                                     );
                                 }
-                                if let Some(buf) = PixelBuffer::new_bgra_opaque(*dw as usize, *dh as usize, pixels) {
+                                if let Some(buf) = PixelBuffer::new_bgra_pooled(
+                                    *dw as usize,
+                                    *dh as usize,
+                                    pixels,
+                                    true,
+                                    Arc::clone(&self.bytes_pool),
+                                ) {
                                     return DisplayCapture::Frame(buf);
                                 }
                             }
@@ -554,7 +591,7 @@ impl DisplayCapturer {
             }
         }
 
-        match capture_display_with_dib(&mut self.dib, display, cursor, max_w, max_h) {
+        match capture_display_with_dib(&mut self.dib, display, cursor, max_w, max_h, Some(&self.bytes_pool)) {
             Some(f) => DisplayCapture::Frame(f),
             None => DisplayCapture::Unavailable,
         }
@@ -564,7 +601,7 @@ impl DisplayCapturer {
 /// Captures a Windows display region as a top-down 32-bit BGRA `PixelBuffer`.
 pub fn capture_display(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> Option<PixelBuffer> {
     let mut dib = None;
-    capture_display_with_dib(&mut dib, display, cursor, max_w, max_h)
+    capture_display_with_dib(&mut dib, display, cursor, max_w, max_h, None)
 }
 
 fn ensure_cached_dib(slot: &mut Option<CachedDib>, screen_dc: HDC, dw: i32, dh: i32) -> Option<&CachedDib> {
@@ -612,6 +649,7 @@ fn capture_display_with_dib(
     cursor: bool,
     max_w: u32,
     max_h: u32,
+    pool: Option<&Arc<BytesPool>>,
 ) -> Option<PixelBuffer> {
     let src_w = display.width as i32;
     let src_h = display.height as i32;
@@ -645,14 +683,20 @@ fn capture_display_with_dib(
         let buf = if ok {
             let px_count = (dst_w as usize) * (dst_h as usize);
             let len = px_count * 4;
-            let mut pixels = vec![0u8; len];
+            let mut pixels = match pool {
+                Some(p) => p.take(len),
+                None => vec![0u8; len],
+            };
             // Copy and force opaque alpha (0xFF00_0000) in u32 words (auto-vectorizes to AVX2).
             let src_u32 = std::slice::from_raw_parts(cache.bits.cast::<u32>(), px_count);
             let dst_u32 = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u32>(), px_count);
             for (d, &s) in dst_u32.iter_mut().zip(src_u32.iter()) {
                 *d = s | 0xFF00_0000;
             }
-            PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels)
+            match pool {
+                Some(p) => PixelBuffer::new_bgra_pooled(dst_w as usize, dst_h as usize, pixels, true, Arc::clone(p)),
+                None => PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels),
+            }
         } else {
             None
         };
