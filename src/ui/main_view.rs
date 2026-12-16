@@ -3930,7 +3930,7 @@ impl Dock {
             .tooltip(tr("Transición al cambiar de escena", "Transition between scenes"))
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.label(tr("Transición", "Transition"));
-                for kind in TransitionKind::ALL {
+                for &kind in TransitionKind::available() {
                     let weak = weak.clone();
                     menu = menu.item(PopupMenuItem::new(kind.label()).checked(kind == transition.kind).on_click(
                         move |_, _, cx| {

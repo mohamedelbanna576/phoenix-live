@@ -1221,7 +1221,7 @@ impl Compositor {
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
-        let pending = self.submit_transition(first, second, opacity, target, preview_size)?;
+        let pending = self.submit_transition(first, second, opacity, crate::config::TransitionKind::Fade, target, preview_size)?;
         self.complete_render(pending)
     }
 
@@ -1230,6 +1230,7 @@ impl Compositor {
         first: &[Layer],
         second: Option<&[Layer]>,
         opacity: f32,
+        _kind: crate::config::TransitionKind,
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<PendingRender> {

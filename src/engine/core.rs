@@ -1771,12 +1771,10 @@ fn submit_scene(
             let (shown, opacity) = if t < 0.5 { (from, 1.0 - ease(t * 2.0)) } else { (scene, ease(t * 2.0 - 1.0)) };
             (shown.layers(comp, now_ms), None, opacity)
         }
-        TransitionKind::Fade | TransitionKind::Cut => {
-            (from.layers(comp, now_ms), Some(scene.layers(comp, now_ms)), ease(t))
-        }
+        _ => (from.layers(comp, now_ms), Some(scene.layers(comp, now_ms)), ease(t)),
     };
     on_top_in_preview(comp, target, second.as_mut().unwrap_or(&mut first));
-    let mut submit = |preview| comp.submit_transition(&first, second.as_deref(), opacity, target, preview);
+    let mut submit = |preview| comp.submit_transition(&first, second.as_deref(), opacity, kind, target, preview);
     let pending = submit(preview_size).or_else(|| preview_size.and_then(|_| submit(None)))?;
     Some((pending, None))
 }
@@ -2342,7 +2340,12 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
         }
         let stats = engine.stats();
         assert!(stats.encoders.iter().any(|e| e.detail.as_deref() == Some("Grabación") && e.kind == expected_kind));
-        std::thread::sleep(Duration::from_millis(200));
+        // Hardware startup latency varies. Wait for actual output before testing the file.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while engine.stats().frames_encoded < 6 {
+            assert!(Instant::now() < deadline, "recording encoder stalled for {expected_kind:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         engine.stop_record();
         engine.wait_for_outputs();
         assert!(engine.inner.session.lock().is_none(), "al parar la grabación se suelta la sesión");
@@ -2358,9 +2361,11 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
                     path.to_str().unwrap(),
                 ])
                 .output()
-            && probe.status.success()
         {
+            assert!(probe.status.success(), "ffprobe failed: {}", String::from_utf8_lossy(&probe.stderr));
             let stdout = String::from_utf8_lossy(&probe.stdout);
+            let count = stdout.lines().find_map(|line| line.strip_prefix("nb_frames=")?.parse::<usize>().ok());
+            assert!(count.is_some_and(|n| n >= 6), "incomplete HEVC recording: {stdout}");
             assert!(stdout.contains("codec_name=hevc"), "ffprobe expected hevc, got:\n{stdout}");
             assert!(stdout.contains("width=1280"), "ffprobe expected 1280, got:\n{stdout}");
             assert!(stdout.contains("height=720"), "ffprobe expected 720, got:\n{stdout}");

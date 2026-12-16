@@ -493,16 +493,52 @@ pub enum TransitionKind {
     Fade,
     /// La escena saliente se funde a negro y la entrante aparece desde negro.
     FadeToBlack,
+    /// Barrido de izquierda a derecha (GPU Direct3D 11).
+    SwipeLeft,
+    /// Barrido de derecha a izquierda (GPU Direct3D 11).
+    SwipeRight,
+    /// Deslizamiento hacia la izquierda (GPU Direct3D 11).
+    SlideLeft,
+    /// Deslizamiento hacia la derecha (GPU Direct3D 11).
+    SlideRight,
+    /// Transición por luminancia (Luma Wipe, GPU Direct3D 11).
+    LumaWipe,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 3] = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::FadeToBlack];
+    pub const ALL: [TransitionKind; 8] = [
+        TransitionKind::Cut,
+        TransitionKind::Fade,
+        TransitionKind::FadeToBlack,
+        TransitionKind::SwipeLeft,
+        TransitionKind::SwipeRight,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideRight,
+        TransitionKind::LumaWipe,
+    ];
+
+    /// Transitions actually supported by the active platform compositor.
+    pub fn available() -> &'static [TransitionKind] {
+        #[cfg(target_os = "windows")]
+        {
+            &Self::ALL
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            &[TransitionKind::Cut, TransitionKind::Fade, TransitionKind::FadeToBlack]
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             TransitionKind::Cut => tr("Corte", "Cut"),
             TransitionKind::Fade => tr("Fundido", "Fade"),
             TransitionKind::FadeToBlack => tr("Fundido a negro", "Fade to black"),
+            TransitionKind::SwipeLeft => tr("Barrido izquierda", "Swipe left"),
+            TransitionKind::SwipeRight => tr("Barrido derecha", "Swipe right"),
+            TransitionKind::SlideLeft => tr("Deslizar izquierda", "Slide left"),
+            TransitionKind::SlideRight => tr("Deslizar derecha", "Slide right"),
+            TransitionKind::LumaWipe => tr("Barrido de luminancia", "Luma wipe"),
         }
     }
 }
@@ -971,8 +1007,35 @@ impl Mask {
     }
 }
 
-/// Efectos de las fuentes con imagen: quitar el fondo (cámara), máscara,
-/// borde y sombra. Se aplican en la GPU al componer.
+/// Modo de recorte de color (croma / clave de color / clave de luminancia) en GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyMode {
+    #[default]
+    None,
+    /// Croma (espacio Cb/Cr, ideal para pantalla verde o azul).
+    Chroma,
+    /// Clave de color (distancia RGB directa).
+    Color,
+    /// Clave de luminancia (recorta zonas oscuras).
+    Luma,
+}
+
+impl KeyMode {
+    pub const ALL: [KeyMode; 4] = [KeyMode::None, KeyMode::Chroma, KeyMode::Color, KeyMode::Luma];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyMode::None => tr("Ninguno", "None"),
+            KeyMode::Chroma => tr("Croma (Chroma key)", "Chroma key"),
+            KeyMode::Color => tr("Clave de color", "Color key"),
+            KeyMode::Luma => tr("Clave de luminancia", "Luma key"),
+        }
+    }
+}
+
+/// Efectos y filtros de las fuentes con imagen: quitar el fondo, máscara,
+/// borde, sombra, transformación, corrección de color, nitidez y croma. Se
+/// aplican en la GPU al componer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Effects {
@@ -987,6 +1050,34 @@ pub struct Effects {
     pub border_width: f32,
     pub border_rgb: u32,
     pub shadow: bool,
+    /// Rotación en grados (-360..=360).
+    pub rotation_deg: f32,
+    /// Volteo horizontal (espejo).
+    pub flip_h: bool,
+    /// Volteo vertical.
+    pub flip_v: bool,
+    /// Brillo (-1.0..=1.0, 0.0 = neutro).
+    pub brightness: f32,
+    /// Contraste (0.0..=3.0, 1.0 = neutro).
+    pub contrast: f32,
+    /// Saturación (0.0..=3.0, 1.0 = neutro).
+    pub saturation: f32,
+    /// Gamma (0.2..=3.0, 1.0 = neutro).
+    pub gamma: f32,
+    /// Tono / Matiz en grados (-180..=180, 0.0 = neutro).
+    pub hue_deg: f32,
+    /// Nitidez / enfoque (0.0..=1.0, 0.0 = desactivado).
+    pub sharpen: f32,
+    /// Modo de recorte por clave (croma, color o luminancia).
+    pub key_mode: KeyMode,
+    /// Color clave en 0xRRGGBB (verde croma por defecto).
+    pub key_rgb: u32,
+    /// Similitud de color clave (0.0..=1.0).
+    pub key_similarity: f32,
+    /// Suavizado de borde de la clave (0.0..=1.0).
+    pub key_smoothness: f32,
+    /// Reducción de contaminación de color (spill) en croma (0.0..=1.0).
+    pub key_spill: f32,
 }
 
 impl Default for Effects {
@@ -999,6 +1090,20 @@ impl Default for Effects {
             border_width: 0.0,
             border_rgb: 0xFFFFFF,
             shadow: false,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            gamma: 1.0,
+            hue_deg: 0.0,
+            sharpen: 0.0,
+            key_mode: KeyMode::None,
+            key_rgb: 0x00FF00,
+            key_similarity: 0.35,
+            key_smoothness: 0.08,
+            key_spill: 0.15,
         }
     }
 }
@@ -1008,6 +1113,24 @@ impl Effects {
         *self == Effects::default()
     }
 
+    /// Resets transform, color correction, sharpen, and keying filters to neutral defaults.
+    pub fn reset_filters(&mut self) {
+        let d = Self::default();
+        self.rotation_deg = d.rotation_deg;
+        self.flip_h = d.flip_h;
+        self.flip_v = d.flip_v;
+        self.brightness = d.brightness;
+        self.contrast = d.contrast;
+        self.saturation = d.saturation;
+        self.gamma = d.gamma;
+        self.hue_deg = d.hue_deg;
+        self.sharpen = d.sharpen;
+        self.key_mode = d.key_mode;
+        self.key_rgb = d.key_rgb;
+        self.key_similarity = d.key_similarity;
+        self.key_smoothness = d.key_smoothness;
+        self.key_spill = d.key_spill;
+    }
 }
 
 /// Posición, tamaño, recorte y visibilidad de una fuente en un lienzo.
@@ -1987,6 +2110,17 @@ impl Config {
                 }
                 source.effects.radius = finite_clamp(source.effects.radius, 32.0, 0.0, 8192.0);
                 source.effects.border_width = finite_clamp(source.effects.border_width, 0.0, 0.0, 512.0);
+                source.effects.rotation_deg = finite_clamp(source.effects.rotation_deg, 0.0, -360.0, 360.0);
+                source.effects.brightness = finite_clamp(source.effects.brightness, 0.0, -1.0, 1.0);
+                source.effects.contrast = finite_clamp(source.effects.contrast, 1.0, 0.0, 3.0);
+                source.effects.saturation = finite_clamp(source.effects.saturation, 1.0, 0.0, 3.0);
+                source.effects.gamma = finite_clamp(source.effects.gamma, 1.0, 0.2, 3.0);
+                source.effects.hue_deg = finite_clamp(source.effects.hue_deg, 0.0, -180.0, 180.0);
+                source.effects.sharpen = finite_clamp(source.effects.sharpen, 0.0, 0.0, 1.0);
+                source.effects.key_rgb &= 0x00FF_FFFF;
+                source.effects.key_similarity = finite_clamp(source.effects.key_similarity, 0.35, 0.0, 1.0);
+                source.effects.key_smoothness = finite_clamp(source.effects.key_smoothness, 0.08, 0.0, 1.0);
+                source.effects.key_spill = finite_clamp(source.effects.key_spill, 0.15, 0.0, 1.0);
                 match &mut source.kind {
                     SourceKind::Text { size, .. } => *size = finite_clamp(*size, 48.0, 4.0, 2000.0),
                     SourceKind::Chat(style) => style.size = finite_clamp(style.size, ChatOverlayStyle::SIZE, 8.0, 500.0),

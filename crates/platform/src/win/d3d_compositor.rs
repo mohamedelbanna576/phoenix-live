@@ -326,7 +326,7 @@ void apply_keying(inout float3 rgb, inout float alpha) {
         // Luma key
         float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
         float lo = smoothstep(u_key1.w - smooth, u_key1.w + smooth, y);
-        float hi = 1.0 - smoothstep(u_key2.w - smooth, u_key2.w + smooth, y);
+        float hi = u_key2.w >= 1.0 ? 1.0 : 1.0 - smoothstep(u_key2.w - smooth, u_key2.w + smooth, y);
         alpha *= lo * hi;
     }
 }
@@ -454,7 +454,7 @@ float4 transition_ps(FsOut inp) : SV_Target {
         // Swipe left / right
         float4 b = tex1.Sample(smp, inp.uv);
         float coord = (kind == 2) ? (1.0 - inp.uv.x) : inp.uv.x;
-        float edge = t * (1.0 + feather) - feather * 0.5;
+        float edge = t * (1.0 + 2.0 * feather) - feather;
         float m = 1.0 - smoothstep(edge - feather, edge + feather, coord);
         return float4(lerp(a.rgb, b.rgb, m), 1.0);
     }
@@ -1714,6 +1714,29 @@ mod tests {
             true,
         )?;
         assert!(tr_out.bgra()[0].abs_diff(128) <= 3);
+        for kind in [
+            GpuTransitionKind::SwipeLeft, GpuTransitionKind::SwipeRight,
+            GpuTransitionKind::SlideLeft, GpuTransitionKind::SlideRight,
+            GpuTransitionKind::LumaWipe,
+        ] {
+            for t in [0.0, 0.5, 1.0] {
+                let (out, _) = comp.render_transition(
+                    &a, Some(&b), t, kind, (64, 64), (64, 64), None, true,
+                )?;
+                let row = out.bgra();
+                if t != 0.5 {
+                    let expected = if t == 0.0 { 0 } else { 255 };
+                    assert!(row.chunks_exact(4).all(|px| px[0] == expected));
+                } else {
+                    let ends = (row[0], row[63 * 4]);
+                    match kind {
+                        GpuTransitionKind::SwipeLeft | GpuTransitionKind::SlideLeft => assert_eq!(ends, (0, 255)),
+                        GpuTransitionKind::LumaWipe => assert_eq!(ends, (255, 255)),
+                        _ => assert_eq!(ends, (255, 0)),
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

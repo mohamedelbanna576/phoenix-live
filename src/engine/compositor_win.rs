@@ -9,8 +9,8 @@
 use super::sys::PixelBuffer;
 use crate::config::{
     ChatFeed, ChatHighlight, ChatMessage, ChatOverlayStyle, Countdown, CountdownFont,
-    CountdownWeight, Mask, Scene, Source, SourceKind, TwitchAlert, TwitchAlertEvent,
-    TwitchAlertStyle, contain,
+    CountdownWeight, Effects, KeyMode, Mask, Scene, Source, SourceKind, TransitionKind,
+    TwitchAlert, TwitchAlertEvent, TwitchAlertStyle, contain,
 };
 use platform::d3d_compositor::{
     D3dCompositor, GpuLayer, GpuLayerFilters, GpuLayerShape, GpuLayerSource, GpuTransitionKind,
@@ -50,7 +50,11 @@ pub struct Layer {
     h: f32,
     opacity: f32,
     region: [f32; 4],
+    rotation_deg: f32,
+    flip_h: bool,
+    flip_v: bool,
     shape: Option<Shape>,
+    filters: GpuLayerFilters,
 }
 
 const FULL_REGION: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -103,7 +107,33 @@ struct LayerKey {
     rect_bits: [u32; 4],
     opacity_bits: u32,
     region_bits: [u32; 4],
+    transform_bits: (u32, bool, bool),
     shape_bits: Option<(u32, u32, u32, bool)>,
+    filter_bits: [u32; 11],
+}
+
+fn filters_from_effects(fx: &Effects) -> GpuLayerFilters {
+    let key_mode = match fx.key_mode {
+        KeyMode::None => 0,
+        KeyMode::Chroma => 1,
+        KeyMode::Color => 2,
+        KeyMode::Luma => 3,
+    };
+    GpuLayerFilters {
+        brightness: fx.brightness,
+        contrast: fx.contrast,
+        saturation: fx.saturation,
+        gamma: fx.gamma,
+        hue_deg: fx.hue_deg,
+        sharpen: fx.sharpen,
+        key_mode,
+        key_rgb: fx.key_rgb,
+        key_similarity: fx.key_similarity,
+        key_smoothness: fx.key_smoothness,
+        key_spill: fx.key_spill,
+        luma_min: fx.key_similarity,
+        luma_max: 1.0,
+    }
 }
 
 fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
@@ -114,6 +144,7 @@ fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
                 LayerContent::Color(rgb) => (true, u64::from(*rgb)),
                 LayerContent::Frame(buf) => (false, buf.id()),
             };
+            let f = l.filters;
             LayerKey {
                 id_or_color,
                 is_color,
@@ -125,7 +156,21 @@ fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
                     l.region[2].to_bits(),
                     l.region[3].to_bits(),
                 ],
+                transform_bits: (l.rotation_deg.to_bits(), l.flip_h, l.flip_v),
                 shape_bits: l.shape.map(|s| (s.radius.to_bits(), s.border.to_bits(), s.border_rgb, s.shadow)),
+                filter_bits: [
+                    f.brightness.to_bits(),
+                    f.contrast.to_bits(),
+                    f.saturation.to_bits(),
+                    f.gamma.to_bits(),
+                    f.hue_deg.to_bits(),
+                    f.sharpen.to_bits(),
+                    f.key_mode,
+                    f.key_rgb,
+                    f.key_similarity.to_bits(),
+                    f.key_smoothness.to_bits(),
+                    f.key_spill.to_bits(),
+                ],
             }
         })
         .collect()
@@ -145,16 +190,16 @@ fn to_gpu_layers(layers: &[Layer]) -> Vec<GpuLayer<'_>> {
             h: l.h,
             opacity: l.opacity,
             region: l.region,
-            rotation_deg: 0.0,
-            flip_h: false,
-            flip_v: false,
+            rotation_deg: l.rotation_deg,
+            flip_h: l.flip_h,
+            flip_v: l.flip_v,
             shape: l.shape.map(|s| GpuLayerShape {
                 radius: s.radius,
                 border_width: s.border,
                 border_rgb: s.border_rgb,
                 shadow: s.shadow,
             }),
-            filters: GpuLayerFilters::default(),
+            filters: l.filters,
         })
         .collect()
 }
@@ -334,7 +379,11 @@ impl Compositor {
                         h: source.h,
                         opacity: source.opacity,
                         region: FULL_REGION,
+                        rotation_deg: source.effects.rotation_deg,
+                        flip_h: source.effects.flip_h,
+                        flip_v: source.effects.flip_v,
                         shape: shape_for(source, source.w, source.h),
+                        filters: filters_from_effects(&source.effects),
                     });
                 }
                 SourceKind::Image { path } => {
@@ -385,7 +434,11 @@ impl Compositor {
                             h,
                             opacity: source.opacity,
                             region: FULL_REGION,
+                            rotation_deg: 0.0,
+                            flip_h: false,
+                            flip_v: false,
                             shape: None,
+                            filters: GpuLayerFilters::default(),
                         });
                     }
                 }
@@ -400,7 +453,11 @@ impl Compositor {
                             h: source.h,
                             opacity: source.opacity,
                             region: FULL_REGION,
+                            rotation_deg: 0.0,
+                            flip_h: false,
+                            flip_v: false,
                             shape: None,
+                            filters: GpuLayerFilters::default(),
                         });
                     }
                 }
@@ -418,7 +475,11 @@ impl Compositor {
                             h,
                             opacity: source.opacity,
                             region: FULL_REGION,
+                            rotation_deg: 0.0,
+                            flip_h: false,
+                            flip_v: false,
                             shape: None,
+                            filters: GpuLayerFilters::default(),
                         };
                         self.twitch_layers = Some(TwitchLayers { layers: vec![layer], preview_only: alert.test });
                     }
@@ -565,15 +626,17 @@ impl Compositor {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn render_transition(
         &mut self,
         first: &[Layer],
         second: Option<&[Layer]>,
         opacity: f32,
+        kind: TransitionKind,
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
-        let pending = self.submit_transition(first, second, opacity, target, preview_size)?;
+        let pending = self.submit_transition(first, second, opacity, kind, target, preview_size)?;
         self.complete_render(pending)
     }
 
@@ -582,6 +645,7 @@ impl Compositor {
         first: &[Layer],
         second: Option<&[Layer]>,
         opacity: f32,
+        kind: TransitionKind,
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<PendingRender> {
@@ -594,13 +658,25 @@ impl Compositor {
         if self.gpu.is_some() {
             let first_gpu = to_gpu_layers(first);
             let second_gpu = second.map(to_gpu_layers);
-            let kind = if second.is_some() { GpuTransitionKind::Fade } else { GpuTransitionKind::FadeToBlack };
+            let gpu_kind = if second.is_none() {
+                GpuTransitionKind::FadeToBlack
+            } else {
+                match kind {
+                    TransitionKind::SwipeLeft => GpuTransitionKind::SwipeLeft,
+                    TransitionKind::SwipeRight => GpuTransitionKind::SwipeRight,
+                    TransitionKind::SlideLeft => GpuTransitionKind::SlideLeft,
+                    TransitionKind::SlideRight => GpuTransitionKind::SlideRight,
+                    TransitionKind::LumaWipe => GpuTransitionKind::LumaWipe,
+                    TransitionKind::FadeToBlack => GpuTransitionKind::FadeToBlack,
+                    TransitionKind::Fade | TransitionKind::Cut => GpuTransitionKind::Fade,
+                }
+            };
             let cpu_only = matches!(target, Target::Preview(..));
             let res = self.gpu.as_mut().unwrap().render_transition(
                 &first_gpu,
                 second_gpu.as_deref(),
                 opacity.clamp(0.0, 1.0),
-                kind,
+                gpu_kind,
                 self.canvas,
                 (dw, dh),
                 norm_preview,
@@ -617,7 +693,7 @@ impl Compositor {
         let a = rasterize_layers(first, self.canvas, (dw, dh))?;
         let buffer = if let Some(second_layers) = second {
             let b = rasterize_layers(second_layers, self.canvas, (dw, dh))?;
-            blend_buffers(&a, &b, opacity.clamp(0.0, 1.0))?
+            transition_buffers(&a, &b, opacity.clamp(0.0, 1.0), kind)?
         } else {
             scale_opacity(&a, opacity.clamp(0.0, 1.0))?
         };
@@ -638,7 +714,11 @@ impl Compositor {
             h: self.canvas.1 as f32,
             opacity,
             region: FULL_REGION,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
             shape: None,
+            filters: GpuLayerFilters::default(),
         }
     }
 
@@ -724,7 +804,11 @@ fn push_fitted(layers: &mut Vec<Layer>, source: &Source, buf: PixelBuffer) {
         h,
         opacity: source.opacity,
         region,
+        rotation_deg: source.effects.rotation_deg,
+        flip_h: source.effects.flip_h,
+        flip_v: source.effects.flip_v,
         shape: shape_for(source, w, h),
+        filters: filters_from_effects(&source.effects),
     });
 }
 
@@ -1152,6 +1236,74 @@ fn scale_bgra(src: &PixelBuffer, dw: usize, dh: usize) -> Option<PixelBuffer> {
         }
     }
     PixelBuffer::new_bgra(dw, dh, dst)
+}
+
+/// Match the directional and luma transitions when the hardware compositor is unavailable.
+fn transition_buffers(a: &PixelBuffer, b: &PixelBuffer, t: f32, kind: TransitionKind) -> Option<PixelBuffer> {
+    use TransitionKind::*;
+    if t <= 0.0 { return Some(a.clone()); }
+    if t >= 1.0 { return Some(b.clone()); }
+    if !matches!(kind, SlideLeft | SlideRight | SwipeLeft | SwipeRight | LumaWipe) {
+        return blend_buffers(a, b, t);
+    }
+    let (w, h) = (a.width(), a.height());
+    if (w, h) != (b.width(), b.height()) { return None; }
+    let (ad, bd) = (a.bgra(), b.bgra());
+    let pitch = w * 4;
+    let mut out = vec![0; pitch * h];
+    let shift = (t * w as f32).round() as usize * 4;
+    let edge = t * 1.08 - 0.04;
+    let weight = |coord: f32| {
+        let u = ((edge + 0.04 - coord) / 0.08).clamp(0.0, 1.0);
+        (u * u * (3.0 - 2.0 * u) * 255.0).round() as u32
+    };
+    let weights: Vec<_> = (0..w).map(|x| {
+        let u = (x as f32 + 0.5) / w as f32;
+        weight(if kind == SwipeLeft { 1.0 - u } else { u })
+    }).collect();
+    for (y, dst) in out.chunks_exact_mut(pitch).enumerate() {
+        let ar = ad.get(y * a.stride()..y * a.stride() + pitch)?;
+        let br = bd.get(y * b.stride()..y * b.stride() + pitch)?;
+        match kind {
+            SlideLeft => {
+                dst[..pitch-shift].copy_from_slice(&ar[shift..]);
+                dst[pitch-shift..].copy_from_slice(&br[..shift]);
+            }
+            SlideRight => {
+                dst[..shift].copy_from_slice(&br[pitch-shift..]);
+                dst[shift..].copy_from_slice(&ar[..pitch-shift]);
+            }
+            _ => for (x, px) in dst.chunks_exact_mut(4).enumerate() {
+                let i = x * 4;
+                let alpha = if kind == LumaWipe {
+                    weight((ar[i] as f32 * 0.0722 + ar[i+1] as f32 * 0.7152 + ar[i+2] as f32 * 0.2126) / 255.0)
+                } else { weights[x] };
+                for c in 0..3 {
+                    px[c] = ((ar[i+c] as u32 * (255-alpha) + br[i+c] as u32 * alpha + 127) / 255) as u8;
+                }
+                px[3] = 255;
+            },
+        }
+    }
+    PixelBuffer::new_bgra(w, h, out)
+}
+
+#[test]
+fn software_transitions_preserve_direction_and_endpoints() {
+    use TransitionKind::*;
+    let a = PixelBuffer::solid(32, 16, 0).unwrap();
+    let b = PixelBuffer::solid(32, 16, 0xffffff).unwrap();
+    for kind in [SlideLeft, SlideRight, SwipeLeft, SwipeRight, LumaWipe] {
+        assert_eq!(transition_buffers(&a, &b, 0.0, kind).unwrap(), a);
+        assert_eq!(transition_buffers(&a, &b, 1.0, kind).unwrap(), b);
+        let frame = transition_buffers(&a, &b, 0.5, kind).unwrap();
+        let ends = (frame.bgra()[0], frame.bgra()[31 * 4]);
+        match kind {
+            SlideLeft | SwipeLeft => assert_eq!(ends, (0, 255)),
+            LumaWipe => assert_eq!(ends, (255, 255)),
+            _ => assert_eq!(ends, (255, 0)),
+        }
+    }
 }
 
 fn blend_buffers(a: &PixelBuffer, b: &PixelBuffer, t: f32) -> Option<PixelBuffer> {
