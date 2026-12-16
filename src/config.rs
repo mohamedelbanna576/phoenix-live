@@ -580,6 +580,8 @@ pub struct OutputSettings {
     pub record_dir: String,
     pub record_quality: RecordQuality,
     pub record_codec: RecordCodec,
+    pub replay_seconds: u32,
+    pub replay_memory_mb: u32,
     /// Reintentar la conexión automáticamente si un destino se cae.
     pub auto_reconnect: bool,
     /// Reintentos de la conexión de Twitch Enhanced antes de pedir a Twitch
@@ -606,6 +608,8 @@ impl Default for OutputSettings {
             audio_bitrate_kbps: 160,
             record_dir,
             record_quality: RecordQuality::High,
+            replay_seconds: 30,
+            replay_memory_mb: 128,
             record_codec: RecordCodec::default(),
             auto_reconnect: true,
             // ≈10 minutos de reintentos (ver `output::retry_delay`).
@@ -628,7 +632,13 @@ pub struct AudioSettings {
     /// Filtro de graves y compresor en el micrófono (evitan los golpes de aire
     /// y que la voz sature al acercarse o subir el tono).
     pub voice_processing: bool,
+    pub mic_eq_db: [i8; 3],
+    pub mic_gate_db: Option<i8>,
+    pub mic_expander: bool,
     pub system_enabled: bool,
+    /// None selects desktop loopback. A path restricts Windows audio to one process tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_application: Option<String>,
     pub system_volume: f32,
     pub system_muted: bool,
 }
@@ -641,9 +651,13 @@ impl Default for AudioSettings {
             mic_volume: 1.0,
             mic_muted: false,
             voice_processing: true,
+            mic_eq_db: [0; 3],
+            mic_gate_db: None,
+            mic_expander: false,
             // Desactivado de serie: requiere el permiso de grabación de pantalla y
             // es mejor pedirlo cuando el usuario lo activa, no al primer arranque.
             system_enabled: false,
+            system_application: None,
             system_volume: 1.0,
             system_muted: false,
         }
@@ -2049,6 +2063,8 @@ impl Config {
         if !AUDIO_BITRATES.contains(&self.output.audio_bitrate_kbps) {
             self.output.audio_bitrate_kbps = 160;
         }
+        self.audio.mic_eq_db = self.audio.mic_eq_db.map(|x| x.clamp(-12, 12));
+        self.audio.mic_gate_db = self.audio.mic_gate_db.map(|x| x.clamp(-75, -15));
         self.audio.mic_volume = finite_clamp(self.audio.mic_volume, 1.0, 0.0, 2.0);
         self.audio.system_volume = finite_clamp(self.audio.system_volume, 1.0, 0.0, 2.0);
         self.ui.dock_height = if self.ui.dock_height.is_finite() && self.ui.dock_height > 0.0 {

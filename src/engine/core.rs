@@ -43,6 +43,7 @@ struct Hub {
     headers: Mutex<Headers>,
     broadcaster: RwLock<Option<Broadcaster>>,
     recorder: RwLock<Option<Recorder>>,
+    replay: Mutex<Option<super::recorder::Replay>>,
 }
 
 impl Hub {
@@ -70,13 +71,14 @@ impl Hub {
         if let Some(b) = self.broadcaster.read().as_ref() {
             b.push(pkt);
         }
+        if let Some(replay) = self.replay.lock().as_mut() { replay.push(pkt); }
         if let Some(r) = self.recorder.read().as_ref() {
             r.push(pkt);
         }
     }
 
     fn idle(&self) -> bool {
-        self.broadcaster.read().is_none() && self.recorder.read().is_none()
+        self.broadcaster.read().is_none() && self.recorder.read().is_none() && self.replay.lock().is_none()
     }
 
     /// Tras instalar un reparto o una grabación con una copia de las cabeceras:
@@ -372,6 +374,9 @@ struct Inner {
 struct AudioSessions {
     mic: Option<(Option<String>, Arc<dyn Any + Send + Sync>)>,
     system: Option<Arc<dyn Any + Send + Sync>>,
+    system_application: Option<String>,
+    #[cfg(target_os = "windows")]
+    system_gate: Arc<Mutex<bool>>,
 }
 
 #[derive(Clone)]
@@ -786,6 +791,7 @@ impl Engine {
         mixer.mic.set_volume(audio.mic_volume);
         mixer.mic.set_muted(audio.mic_muted);
         mixer.mic.set_voice_processing(audio.voice_processing);
+        mixer.mic.set_mic_filters(audio.mic_eq_db, audio.mic_gate_db, audio.mic_expander);
         mixer.system.set_volume(audio.system_volume);
         mixer.system.set_muted(audio.system_muted);
         let mut sessions = self.inner.audio_sessions.lock();
@@ -804,13 +810,32 @@ impl Engine {
             }
         }
         // Audio del sistema
-        if audio.system_enabled != sessions.system.is_some() {
+        if audio.system_enabled != sessions.system.is_some() || sessions.system_application != audio.system_application {
+            // Stop the previous producer before clearing its queue. A detached
+            // desktop capture must never leak samples into a selected app mix.
+            #[cfg(target_os = "windows")]
+            { *sessions.system_gate.lock() = false; }
             if let Some(old) = sessions.system.take() {
                 platform::process::spawn_detached("phoenix-live-close-capture", move || drop(old));
             }
             mixer.system.clear();
+            sessions.system_application = audio.system_application.clone();
             if audio.system_enabled {
-                sessions.system = super::start_system_audio(mixer.system.clone());
+                #[cfg(target_os = "windows")]
+                {
+                    let gate = Arc::new(Mutex::new(true));
+                    sessions.system_gate = gate.clone();
+                    let target = super::devices::ScreenTarget::SystemAudio {
+                        path: audio.system_application.clone(), gate,
+                    };
+                    sessions.system = Some(Arc::new(super::devices::ScreenCapture::start(
+                        target, None, Some(mixer.system.clone()), &VideoSettings::default(), None,
+                    )));
+                }
+                #[cfg(target_os = "macos")]
+                if audio.system_application.is_none() {
+                    sessions.system = super::start_system_audio(mixer.system.clone());
+                }
             }
         }
     }
@@ -1124,6 +1149,57 @@ impl Engine {
         self.inner.session.lock().as_ref().and_then(|s| s.pipelines[ix(canvas)].as_ref()).map(|p| p.hub.clone())
     }
 
+    fn replay_hub(&self) -> Option<Arc<Hub>> {
+        let guard = self.inner.session.lock();
+        let session = guard.as_ref()?;
+        session
+            .recording
+            .iter()
+            .chain(session.pipelines[0].iter())
+            .find(|p| p.hub.replay.lock().is_some())
+            .map(|p| p.hub.clone())
+    }
+
+    pub fn replay_status(&self) -> Option<(u32, usize)> {
+        self.replay_hub()?.replay.lock().as_ref().map(|r| r.status())
+    }
+
+    pub fn start_replay(&self, config: &Config) -> Result<()> {
+        anyhow::ensure!(self.inner.running.load(Ordering::Acquire), "Phoenix Live is closing");
+        if self.replay_hub().is_some() {
+            return Ok(());
+        }
+        let (hub, info, request) = self.ensure_recording_pipeline(config)?;
+        let mut replay =
+            super::recorder::Replay::new(info, config.output.replay_seconds, config.output.replay_memory_mb);
+        {
+            let headers = hub.headers.lock();
+            for header in &headers.video {
+                replay.push(header);
+            }
+            *hub.replay.lock() = Some(replay);
+        }
+        request(None, KeyframeNeed::Now);
+        self.inner.sync_captures();
+        Ok(())
+    }
+
+    pub fn stop_replay(&self) {
+        if let Some(hub) = self.replay_hub() {
+            let old = hub.replay.lock().take();
+            drop(old);
+            self.end_idle_pipelines();
+            self.inner.sync_captures();
+        }
+    }
+
+    pub fn save_replay(&self, dir: PathBuf) -> Result<std::sync::mpsc::Receiver<Result<PathBuf>>> {
+        let Some(hub) = self.replay_hub() else { bail!("Replay buffer is off") };
+        let guard = hub.replay.lock();
+        let Some(replay) = guard.as_ref() else { bail!("Replay buffer stopped") };
+        replay.save(dir, &self.inner.output_workers)
+    }
+
     pub fn is_streaming(&self) -> bool {
         self.inner.stream_started.lock().is_some()
     }
@@ -1381,7 +1457,7 @@ impl Engine {
             if let Some(session) = guard.as_mut() {
                 for slot in [&mut session.recording, &mut session.pipelines[0]] {
                     let Some(pipeline) = slot.as_ref() else { continue };
-                    if pipeline.hub.broadcaster.read().is_some() {
+                    if pipeline.hub.broadcaster.read().is_some() || pipeline.hub.replay.lock().is_some() {
                         continue;
                     }
                     let Some(file) = pipeline.hub.recorder.read().as_ref().map(|r| r.path.clone()) else { continue };
@@ -1521,6 +1597,7 @@ impl Engine {
     }
 
     pub fn shutdown(&self) {
+        self.stop_replay();
         self.stop_stream();
         self.stop_record();
         self.inner.running.store(false, Ordering::Relaxed);
@@ -2800,4 +2877,62 @@ fn fps_and_resolution_switches_preserve_live_frames_and_shutdown_cleanly() {
         "engine shutdown took too long: {:?}",
         stop_begin.elapsed()
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires hardware encoder, FFmpeg and FFprobe"]
+fn replay_saves_decodable_av_and_keeps_recording_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 640;
+    cfg.video.height = 360;
+    cfg.output.record_dir = dir.path().to_string_lossy().into_owned();
+    cfg.output.replay_seconds = 2;
+    cfg.output.keyframe_interval_sec = 1;
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.start_replay(&cfg).unwrap();
+    assert!(!engine.is_recording());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine.replay_status().unwrap().0 < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let blocked = dir.path().join("not-a-folder");
+    std::fs::write(&blocked, b"keep").unwrap();
+    let failure = engine.save_replay(blocked.clone()).unwrap();
+    assert!(failure.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+    assert_eq!(std::fs::read(blocked).unwrap(), b"keep");
+    engine.start_record(&cfg).unwrap();
+    let result = engine.save_replay(dir.path().to_owned()).unwrap();
+    let path = result.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+    assert!(engine.is_recording());
+    let output = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let streams = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && streams.contains("video") && streams.contains("audio"), "{streams}");
+    for stream in streams.lines() {
+        let duration: f32 = stream.split(',').nth(1).unwrap().parse().unwrap();
+        assert!((1.5..=3.5).contains(&duration), "{streams}");
+    }
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-f", "null", "-"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    engine.stop_record();
+    assert!(engine.replay_status().is_some());
+    engine.stop_replay();
+    assert!(engine.inner.session.lock().is_none());
+    engine.shutdown();
+    engine.wait_for_outputs();
 }

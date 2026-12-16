@@ -118,7 +118,8 @@ impl Drop for AudioCapture {
 }
 
 impl AudioCapture {
-    /// Captures microphone (`loopback = false`) or system desktop audio (`loopback = true`).
+    /// With loopback, a supplied path selects only that application tree.
+    /// Without a path, loopback captures the default playback device.
     /// `on_samples` receives interleaved f32 samples, channel count, and sample rate.
     pub fn start(
         device_id: Option<String>,
@@ -147,7 +148,11 @@ fn run_capture(
 ) {
     let _com = ComGuard::init();
     while !stop.load(Ordering::Relaxed) {
-        if let Err(err) = capture_loop(device_id, loopback, stop, on_samples) {
+        let result = match (loopback, device_id) {
+            (true, Some(path)) => application_loop(path, stop, on_samples),
+            _ => capture_loop(device_id, loopback, stop, on_samples),
+        };
+        if let Err(err) = result {
             if !stop.load(Ordering::Relaxed) {
                 log::warn!("WASAPI capture error (loopback={loopback}): {err}; retrying");
                 for _ in 0..80 {
@@ -159,6 +164,134 @@ fn run_capture(
             }
         }
     }
+}
+
+#[windows::core::implement(windows::Win32::Media::Audio::IActivateAudioInterfaceCompletionHandler)]
+struct ActivationDone(std::sync::mpsc::Sender<()>);
+
+impl windows::Win32::Media::Audio::IActivateAudioInterfaceCompletionHandler_Impl for ActivationDone_Impl {
+    fn ActivateCompleted(
+        &self,
+        _: windows::core::Ref<windows::Win32::Media::Audio::IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+/// The callback only signals completion. COM interfaces stay on the capture worker.
+fn process_client(pid: u32, stop: &AtomicBool) -> anyhow::Result<IAudioClient> {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::{
+        Com::{BLOB, StructuredStorage::*},
+        Variant::VT_BLOB,
+    };
+    use windows::core::{HRESULT, Interface};
+    anyhow::ensure!(pid != 0);
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: pid,
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+    let blob = BLOB { cbSize: std::mem::size_of_val(&params) as u32, pBlobData: (&raw mut params).cast() };
+    // windows-rs calls PropVariantClear on drop. The blob borrows stack memory.
+    let variant = std::mem::ManuallyDrop::new(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_BLOB,
+                Anonymous: PROPVARIANT_0_0_0 { blob },
+                ..Default::default()
+            }),
+        },
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let callback: IActivateAudioInterfaceCompletionHandler = ActivationDone(tx).into();
+    // SAFETY: activation copies the borrowed PROPVARIANT. The blob points at a
+    // fully initialized stack value and must never be cleared with PropVariantClear.
+    unsafe {
+        let op = ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(&*variant),
+            &callback,
+        )?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            anyhow::ensure!(!stop.load(Ordering::Relaxed), "activation stopped");
+            if rx.recv_timeout(Duration::from_millis(25)).is_ok() {
+                break;
+            }
+            anyhow::ensure!(std::time::Instant::now() < deadline, "process activation timed out");
+        }
+        let mut result = HRESULT::default();
+        let mut object = None;
+        op.GetActivateResult(&mut result, &mut object)?;
+        result.ok()?;
+        Ok(object.ok_or_else(|| anyhow::anyhow!("no process audio interface"))?.cast()?)
+    }
+}
+
+fn capture_process(
+    pid: u32,
+    stop: &AtomicBool,
+    alive: impl Fn() -> bool,
+    on_samples: &dyn Fn(&[f32], u32, u32),
+) -> anyhow::Result<()> {
+    use windows::Win32::Media::Audio::WAVEFORMATEX;
+    let client = process_client(pid, stop)?;
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM,
+        nChannels: 2,
+        nSamplesPerSec: 48000,
+        nAvgBytesPerSec: 192000,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    // SAFETY: the virtual loopback client accepts explicit stereo PCM. The client
+    // owns each packet until ReleaseBuffer. Pass only copied samples downstream.
+    unsafe {
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 1_000_000, 0, &format, None)?;
+        let capture: IAudioCaptureClient = client.GetService()?;
+        client.Start()?;
+        let mut samples = Vec::with_capacity(client.GetBufferSize()? as usize * 2);
+        while !stop.load(Ordering::Acquire) && alive() {
+            if capture.GetNextPacketSize()? == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+            capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+            samples.clear();
+            let len = frames as usize * 2;
+            if flags & 2 != 0 || data.is_null() {
+                samples.resize(len, 0.0);
+            } else {
+                let raw = std::slice::from_raw_parts(data.cast::<i16>(), len);
+                samples.extend(raw.iter().map(|x| *x as f32 / 32768.0));
+            }
+            capture.ReleaseBuffer(frames)?;
+            if !samples.is_empty() && !stop.load(Ordering::Acquire) {
+                on_samples(&samples, 2, 48000);
+            }
+        }
+        client.Stop()?;
+    }
+    Ok(())
+}
+
+fn application_loop(path: &str, stop: &AtomicBool, on_samples: &dyn Fn(&[f32], u32, u32)) -> anyhow::Result<()> {
+    let windows = super::cg::enumerate_windows();
+    let mut matches = windows.iter().filter(|w| !path.is_empty() && w.executable == path);
+    let window = matches.next().ok_or_else(|| anyhow::anyhow!("waiting for selected application"))?;
+    let (id, pid) = (window.id, window.pid);
+    anyhow::ensure!(matches.all(|other| other.pid == pid), "ambiguous application processes");
+    anyhow::ensure!(super::cg::window_pid(id) == pid, "application closed");
+    capture_process(pid, stop, || super::cg::window_pid(id) == pid, on_samples)
 }
 
 fn capture_loop(
@@ -256,4 +389,67 @@ fn capture_loop(
         let _ = client.Stop();
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Windows process loopback, Python and an active audio endpoint. Plays a quiet test tone."]
+fn process_only_captures_selected_tone() -> anyhow::Result<()> {
+    use std::{
+        cell::RefCell,
+        process::{Child, Command},
+        time::Instant,
+    };
+    struct Tone(Child);
+    impl Drop for Tone {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn launch(hz: &str) -> anyhow::Result<Tone> {
+        Ok(Tone(
+            Command::new("python")
+                .args([
+                    "-c",
+                    r#"
+import io, math, struct, sys, wave, winsound
+buf = io.BytesIO()
+with wave.open(buf,'wb') as out:
+    out.setparams((1,2,48000,0,'NONE','NONE'))
+    hz = int(sys.argv[1])
+    block = b''.join(struct.pack('<h',int(160*math.sin(i*math.tau*hz/48000))) for i in range(48000))
+    out.writeframes(block*6)
+winsound.PlaySound(buf.getvalue(), winsound.SND_MEMORY)
+"#,
+                    hz,
+                ])
+                .spawn()?,
+        ))
+    }
+    let _com = ComGuard::init();
+    let first = launch("440")?;
+    let second = launch("880")?;
+    for (pid, target, other) in [(first.0.id(), 440.0, 880.0), (second.0.id(), 880.0, 440.0)] {
+        let samples = RefCell::new(Vec::new());
+        let until = Instant::now() + Duration::from_millis(1600);
+        capture_process(pid, &AtomicBool::new(false), || Instant::now() < until, &|data, ch, rate| {
+            assert_eq!((ch, rate), (2, 48000));
+            samples.borrow_mut().extend(data.iter().step_by(2).copied());
+        })?;
+        let samples = samples.into_inner();
+        assert!(samples.len() > 24000, "only {} samples", samples.len());
+        let level = |freq: f64| {
+            let mut xy = (0.0, 0.0);
+            for (i, &v) in samples.iter().enumerate() {
+                let (x, y) = (freq * std::f64::consts::TAU * i as f64 / 48000.0).sin_cos();
+                xy.0 += v as f64 * x;
+                xy.1 += v as f64 * y;
+            }
+            xy.0.hypot(xy.1) / samples.len() as f64
+        };
+        let (signal, bleed) = (level(target), level(other));
+        assert!(signal > 0.00001 && signal > bleed * 10.0, "{target} Hz {signal}, other {bleed}");
+    }
+    Ok(())
 }

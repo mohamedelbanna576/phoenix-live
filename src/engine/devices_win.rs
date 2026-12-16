@@ -96,7 +96,7 @@ pub enum ScreenTarget {
     Display { display: DisplayRef, cursor: bool },
     Window(u32),
     Game { executable: String, title: String, cursor: bool },
-    SystemAudio,
+    SystemAudio { path: Option<String>, gate: Arc<parking_lot::Mutex<bool>> },
 }
 
 /// A matching title alone is insufficient. Never guess between two windows
@@ -154,10 +154,12 @@ impl ScreenCapture {
         let max_w = Arc::new(AtomicU32::new(video.width.max(1920)));
         let max_h = Arc::new(AtomicU32::new(video.height.max(1080)));
 
-        if let ScreenTarget::SystemAudio = target {
+        if let ScreenTarget::SystemAudio { path, gate } = target {
             let loopback = audio.map(|input| {
-                platform::audio_win::AudioCapture::start(None, true, move |samples, ch, rate| {
-                    push_audio(&input, samples, ch, rate);
+                platform::audio_win::AudioCapture::start(path, true, move |samples, ch, rate| {
+                    if let Some(guard) = gate.try_lock() && *guard {
+                        push_audio(&input, samples, ch, rate);
+                    }
                 })
             });
             return Self { cancelled, fps, max_w, max_h, thread: None, _loopback: loopback };
@@ -250,7 +252,7 @@ impl ScreenCapture {
                                 slot.publish(frame);
                             }
                         }
-                        ScreenTarget::SystemAudio | ScreenTarget::Game { .. } => break,
+                        ScreenTarget::SystemAudio { .. } | ScreenTarget::Game { .. } => break,
                     }
 
                     let wait = if consuming { interval } else { idle_interval };

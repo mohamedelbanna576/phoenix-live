@@ -28,7 +28,7 @@ use std::borrow::Cow;
 actions!(
     phoenix_live,
     [
-        Quit, ShowAbout, OpenSettings, ToggleStream, ToggleRecord, DeleteSelected, NudgeLeft, NudgeRight, NudgeUp, NudgeDown,
+        Quit, ShowAbout, OpenSettings, ToggleStream, ToggleRecord, ToggleReplay, SaveReplay, DeleteSelected, NudgeLeft, NudgeRight, NudgeUp, NudgeDown,
         Scene1, Scene2, Scene3, Scene4, Scene5, Scene6, Scene7, Scene8, Scene9, Undo, Redo, CopyItem, PasteItem,
         ToggleChatPanel, ChatZoomIn, ChatZoomOut, CheckForUpdates
     ]
@@ -277,6 +277,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-shift-s", ToggleStream, None),
         KeyBinding::new("cmd-shift-r", ToggleRecord, None),
+        KeyBinding::new("cmd-shift-b", ToggleReplay, None),
+        KeyBinding::new("cmd-shift-p", SaveReplay, None),
         KeyBinding::new("cmd-1", Scene1, None),
         KeyBinding::new("cmd-2", Scene2, None),
         KeyBinding::new("cmd-3", Scene3, None),
@@ -311,6 +313,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-shift-s", ToggleStream, None),
         KeyBinding::new("ctrl-shift-r", ToggleRecord, None),
+        KeyBinding::new("ctrl-shift-b", ToggleReplay, None),
+        KeyBinding::new("ctrl-shift-p", SaveReplay, None),
         KeyBinding::new("ctrl-1", Scene1, None),
         KeyBinding::new("ctrl-2", Scene2, None),
         KeyBinding::new("ctrl-3", Scene3, None),

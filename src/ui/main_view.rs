@@ -16,7 +16,7 @@ use super::update::Updater;
 use super::youtube::YouTube;
 use super::{CopyItem, PasteItem, Redo, Undo};
 use super::{
-    AppIcon, DeleteSelected, NudgeDown, NudgeLeft, NudgeRight, NudgeUp, OpenSettings, ShowAbout, ToggleRecord,
+    AppIcon, DeleteSelected, NudgeDown, NudgeLeft, NudgeRight, NudgeUp, OpenSettings, ShowAbout, ToggleRecord, ToggleReplay, SaveReplay,
     ToggleStream, ToggleChatPanel, ChatZoomIn, ChatZoomOut, format_bytes, format_clock, steady,
 };
 use super::{Scene1, Scene2, Scene3, Scene4, Scene5, Scene6, Scene7, Scene8, Scene9};
@@ -344,7 +344,8 @@ impl MainView {
         // destinos: sólo se rehacen las vistas que los muestran (`live_signal`).
         // La barra de estado (CPU, memoria, fps) sigue a `ticker`. El resto de
         // la ventana sólo al empezar o terminar el directo o si cambia otra cosa.
-        let live = stats.streaming || stats.recording || self.stats.streaming || self.stats.recording;
+        let live = stats.streaming || stats.recording || self.stats.streaming || self.stats.recording
+            || self.engine.replay_status().is_some();
         let changed = stats.streaming != self.stats.streaming
             || stats.recording != self.stats.recording
             || stats.frames_failed != self.stats.frames_failed
@@ -585,7 +586,7 @@ impl MainView {
     }
 
     pub fn is_live(&self) -> bool {
-        self.engine.is_streaming() || self.engine.is_recording()
+        self.engine.is_streaming() || self.engine.is_recording() || self.engine.replay_status().is_some()
     }
 
     pub fn has_chat_accounts(&self) -> bool {
@@ -1467,6 +1468,40 @@ impl MainView {
         preflight_problems(&self.config, mic_live, &health)
     }
 
+    pub fn toggle_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.replay_status().is_some() {
+            self.engine.stop_replay();
+        } else if let Err(error) = self.engine.start_replay(&self.config) {
+            window.push_notification(Notification::error(format!("{error:#}")), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn save_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = match self.engine.save_replay(self.config.output.record_dir.clone().into()) {
+            Ok(rx) => rx,
+            Err(error) => {
+                window.push_notification(Notification::error(format!("{error:#}")), cx);
+                return;
+            }
+        };
+        let task = cx.background_spawn(async move { rx.recv() });
+        cx.spawn_in(window, async move |this, cx| {
+            let message = match task.await {
+                Ok(Ok(path)) => Notification::success(path.display().to_string())
+                    .title(tr("Repetición guardada", "Replay saved"))
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                Ok(Err(error)) => Notification::error(format!("{error:#}")),
+                Err(error) => Notification::error(error.to_string()),
+            };
+            this.update_in(cx, |_, window, cx| {
+                window.push_notification(message, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn toggle_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.engine.is_recording() {
             if let Some(path) = self.engine.stop_record() {
@@ -1675,6 +1710,10 @@ impl Shell {
                 "Se guardará la grabación antes de salir.",
                 "The recording will be saved before quitting.",
             ),
+            (false, false) if engine.replay_status().is_some() => tr(
+                "Se descartará la repetición sin guardar.",
+                "Quitting will discard the unsaved replay buffer.",
+            ),
             (false, false) => return self.finish_close(window, cx),
         };
         self.close_state = CloseState::Confirming;
@@ -1851,6 +1890,8 @@ impl Render for Shell {
             .on_action(on(main, |m, _: &OpenSettings, window, cx| settings::open(m, window, cx)))
             .on_action(on(main, |_, _: &ShowAbout, window, cx| super::about::open(window, cx)))
             .on_action(on(main, |m, _: &ToggleStream, window, cx| m.toggle_stream(window, cx)))
+            .on_action(on(main, |m, _: &ToggleReplay, window, cx| m.toggle_replay(window, cx)))
+            .on_action(on(main, |m, _: &SaveReplay, window, cx| m.save_replay(window, cx)))
             .on_action(on(main, |m, _: &ToggleRecord, window, cx| m.toggle_record(window, cx)))
             .on_action(on(main, |m, _: &DeleteSelected, _, cx| m.delete_selected(cx)))
             .on_action(on(main, |m, _: &Undo, _, cx| m.undo(cx)))
@@ -3994,6 +4035,11 @@ impl Dock {
                 body.child(div().w_full().debug_selector(|| "resync-stream".into()).child(resync))
             })
             .child(record)
+            .when_some(m.engine.replay_status(), |el,(seconds,bytes)| el.child(
+                Button::new("save-replay").w_full().small().outline()
+                    .label(format!("{} · {seconds} s · {} MiB", tr("Guardar","Save replay"), bytes/1048576))
+                    .on_click(on(main, |m, _: &ClickEvent, window, cx| m.save_replay(window, cx)))
+            ))
             .child(div().w_full().debug_selector(|| "transition".into()).child(transition_menu))
             .child(div().flex_1())
             .child(div().w_full().text_center().text_xs().text_color(theme.muted_foreground).child(summary))

@@ -1,4 +1,5 @@
 pub mod audio;
+mod mic_filters;
 #[cfg(target_os = "macos")]
 pub mod browser;
 #[cfg(target_os = "windows")]
@@ -93,6 +94,7 @@ pub fn start_mic(device: Option<&str>, input: Arc<AudioInput>) -> Option<Arc<dyn
     Some(Arc::new(devices::AvCapture::microphone(device, input)))
 }
 
+#[cfg(target_os = "macos")]
 pub fn start_system_audio(input: Arc<AudioInput>) -> Option<Arc<dyn Any + Send + Sync>> {
     let video = VideoSettings::default();
     Some(Arc::new(devices::ScreenCapture::start(devices::ScreenTarget::SystemAudio, None, Some(input), &video, None)))
