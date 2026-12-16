@@ -166,7 +166,7 @@ impl ScreenCapture {
             .spawn(move || {
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
                 if let ScreenTarget::Window(hwnd) = &target
-                    && std::env::var("PHOENIX_LIVE_WGC").as_deref() == Ok("1")
+                    && platform::d3d_device::wgc_capture_enabled()
                 {
                     let sink = slot.clone();
                     match platform::wgc::run(*hwnd, &stop, fps_live.clone(), active.clone(), move |frame| sink.publish(frame)) {

@@ -1,9 +1,10 @@
-//! Windows BGRA software/CPU compositor for Phoenix Live.
+//! Windows Direct3D 11 GPU compositor with automatic CPU BGRA fallback.
 //!
 //! Renders all scene layers (displays, windows, cameras, videos, images, colors,
 //! text, countdowns, chat feed, featured chat highlight, Twitch alerts) with
-//! crop, contain scaling, opacity, rounded corners, borders, and transitions
-//! into top-down 32-bit BGRA `PixelBuffer` frames for both live preview and H.264 encoding.
+//! crop, contain scaling, opacity, rounded corners, borders, drop shadows,
+//! video filters, and transitions directly on the shared studio D3D11 GPU device.
+//! Falls back transparently to CPU BGRA rasterization if D3D11 is disabled or unavailable.
 
 use super::sys::PixelBuffer;
 use crate::config::{
@@ -11,6 +12,10 @@ use crate::config::{
     CountdownWeight, Mask, Scene, Source, SourceKind, TwitchAlert, TwitchAlertEvent,
     TwitchAlertStyle, contain,
 };
+use platform::d3d_compositor::{
+    D3dCompositor, GpuLayer, GpuLayerFilters, GpuLayerShape, GpuLayerSource, GpuTransitionKind,
+};
+use platform::d3d_device::{D3dStudioDevice, gpu_acceleration_enabled};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -33,6 +38,7 @@ struct Shape {
     radius: f32,
     border: f32,
     border_rgb: u32,
+    shadow: bool,
 }
 
 #[derive(Clone)]
@@ -58,13 +64,25 @@ pub enum Target {
 #[derive(Clone)]
 pub struct MetalResources {
     pub adapter_name: String,
+    pub studio: Option<Arc<D3dStudioDevice>>,
 }
 
 impl MetalResources {
     pub fn prepare() -> Option<Self> {
+        if gpu_acceleration_enabled() {
+            match D3dStudioDevice::shared() {
+                Ok(studio) => {
+                    let adapter_name = studio.adapter_name().to_string();
+                    return Some(Self { adapter_name, studio: Some(studio) });
+                }
+                Err(err) => {
+                    log::warn!("Direct3D 11 studio device unavailable; falling back to CPU compositor: {err:#}");
+                }
+            }
+        }
         let adapter_name = platform::gpu_win::primary_adapter_name()
             .unwrap_or_else(|| "DirectX / Windows Graphics".to_string());
-        Some(Self { adapter_name })
+        Some(Self { adapter_name, studio: None })
     }
 }
 
@@ -85,7 +103,7 @@ struct LayerKey {
     rect_bits: [u32; 4],
     opacity_bits: u32,
     region_bits: [u32; 4],
-    shape_bits: Option<(u32, u32, u32)>,
+    shape_bits: Option<(u32, u32, u32, bool)>,
 }
 
 fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
@@ -107,14 +125,43 @@ fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
                     l.region[2].to_bits(),
                     l.region[3].to_bits(),
                 ],
-                shape_bits: l.shape.map(|s| (s.radius.to_bits(), s.border.to_bits(), s.border_rgb)),
+                shape_bits: l.shape.map(|s| (s.radius.to_bits(), s.border.to_bits(), s.border_rgb, s.shadow)),
             }
+        })
+        .collect()
+}
+
+fn to_gpu_layers(layers: &[Layer]) -> Vec<GpuLayer<'_>> {
+    layers
+        .iter()
+        .map(|l| GpuLayer {
+            source: match &l.content {
+                LayerContent::Color(rgb) => GpuLayerSource::Color(*rgb),
+                LayerContent::Frame(buf) => GpuLayerSource::Frame(buf),
+            },
+            x: l.x,
+            y: l.y,
+            w: l.w,
+            h: l.h,
+            opacity: l.opacity,
+            region: l.region,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            shape: l.shape.map(|s| GpuLayerShape {
+                radius: s.radius,
+                border_width: s.border,
+                border_rgb: s.border_rgb,
+                shadow: s.shadow,
+            }),
+            filters: GpuLayerFilters::default(),
         })
         .collect()
 }
 
 pub struct Compositor {
     metal: MetalResources,
+    gpu: Option<D3dCompositor>,
     canvas: (u32, u32),
     pub chat_rect: Option<(f32, f32, f32, f32)>,
     pub native_sizes: HashMap<u64, (f32, f32)>,
@@ -132,8 +179,19 @@ pub struct Compositor {
 
 impl Compositor {
     pub fn new(metal: MetalResources) -> Self {
+        let gpu = metal.studio.as_ref().and_then(|studio| match D3dCompositor::new(Arc::clone(studio)) {
+            Ok(c) => {
+                log::info!("Direct3D 11 GPU compositor active on {}", c.adapter_name());
+                Some(c)
+            }
+            Err(err) => {
+                log::warn!("Direct3D 11 GPU compositor init failed; falling back to CPU: {err:#}");
+                None
+            }
+        });
         Self {
             metal,
+            gpu,
             canvas: (1920, 1080),
             chat_rect: None,
             native_sizes: HashMap::new(),
@@ -151,7 +209,29 @@ impl Compositor {
     }
 
     pub fn renderer(&self) -> super::gpu::Renderer {
-        super::gpu::Renderer::Metal { name: self.metal.adapter_name.clone(), registry_id: 0 }
+        let registry_id = if self.gpu.is_some() {
+            self.metal.studio.as_ref().map_or(1, |s| s.adapter_luid().max(1))
+        } else {
+            0
+        };
+        super::gpu::Renderer::Metal { name: self.metal.adapter_name.clone(), registry_id }
+    }
+
+    fn recover_gpu_if_removed(&mut self) {
+        if let Some(gpu) = &self.gpu
+            && gpu.is_device_removed()
+        {
+            log::warn!("D3D11 compositor detected GPU device removal; recreating device");
+            self.gpu = None;
+            D3dStudioDevice::invalidate_shared();
+            if let Ok(studio) = D3dStudioDevice::shared()
+                && let Ok(comp) = D3dCompositor::new(Arc::clone(&studio))
+            {
+                self.metal.adapter_name = studio.adapter_name().to_string();
+                self.metal.studio = Some(studio);
+                self.gpu = Some(comp);
+            }
+        }
     }
 
     pub fn set_canvas(&mut self, width: u32, height: u32) {
@@ -162,7 +242,14 @@ impl Compositor {
         }
     }
 
-    pub fn release_unused_pools(&mut self, _program: bool, _preview: bool) {}
+    pub fn release_unused_pools(&mut self, program: bool, preview: bool) {
+        if !program && !preview {
+            self.last_render = None;
+            if let Some(gpu) = &mut self.gpu {
+                gpu.release_pools();
+            }
+        }
+    }
 
     pub fn finish_transition(&self) {}
 
@@ -413,6 +500,32 @@ impl Compositor {
             self.last_render = Some((keys, (dw, dh), norm_preview, buffer.clone(), preview.clone()));
             return Some(PendingRender { buffer, preview });
         }
+        self.recover_gpu_if_removed();
+        if self.gpu.is_some() {
+            let gpu_layers = to_gpu_layers(layers);
+            let canvas = self.canvas;
+            let result = if let Some(gpu) = &mut self.gpu {
+                match target {
+                    Target::Program => gpu.render_program(&gpu_layers, canvas, (dw, dh), norm_preview),
+                    Target::Preview(..) => gpu.render_preview_only(&gpu_layers, canvas, (dw, dh)).map(|b| (b, None)),
+                }
+            } else {
+                unreachable!()
+            };
+            match result {
+                Ok((buffer, preview)) => {
+                    // Don't retain a strong clone of `preview` so the UI can take ownership
+                    // with zero extra full-frame copy via `Arc::try_unwrap`.
+                    self.last_render = Some((keys, (dw, dh), None, buffer.clone(), None));
+                    return Some(PendingRender { buffer, preview });
+                }
+                Err(err) => {
+                    log::warn!("D3D11 render failed; falling back to CPU rasterizer: {err:#}");
+                    self.gpu = None;
+                }
+            }
+        }
+
         let buffer = deferred_program(layers, target, self.canvas)
             .or_else(|| rasterize_layers(layers, self.canvas, (dw, dh)))?;
         let preview = norm_preview.and_then(|(pw, ph)| {
@@ -453,6 +566,31 @@ impl Compositor {
             Target::Program => self.canvas,
             Target::Preview(pw, ph) => (pw.max(16) & !1, ph.max(16) & !1),
         };
+        let norm_preview = preview_size.map(|(pw, ph)| ((pw.max(16) & !1).min(dw), (ph.max(16) & !1).min(dh)));
+        self.recover_gpu_if_removed();
+        if self.gpu.is_some() {
+            let first_gpu = to_gpu_layers(first);
+            let second_gpu = second.map(to_gpu_layers);
+            let kind = if second.is_some() { GpuTransitionKind::Fade } else { GpuTransitionKind::FadeToBlack };
+            let cpu_only = matches!(target, Target::Preview(..));
+            let res = self.gpu.as_mut().unwrap().render_transition(
+                &first_gpu,
+                second_gpu.as_deref(),
+                opacity.clamp(0.0, 1.0),
+                kind,
+                self.canvas,
+                (dw, dh),
+                norm_preview,
+                cpu_only,
+            );
+            match res {
+                Ok((buffer, preview)) => return Some(PendingRender { buffer, preview }),
+                Err(err) => {
+                    log::warn!("D3D11 transition failed; falling back to CPU: {err:#}");
+                    self.gpu = None;
+                }
+            }
+        }
         let a = rasterize_layers(first, self.canvas, (dw, dh))?;
         let buffer = if let Some(second_layers) = second {
             let b = rasterize_layers(second_layers, self.canvas, (dw, dh))?;
@@ -460,11 +598,7 @@ impl Compositor {
         } else {
             scale_opacity(&a, opacity.clamp(0.0, 1.0))?
         };
-        let preview = preview_size.and_then(|(pw, ph)| {
-            let pw = (pw.max(16) & !1).min(dw);
-            let ph = (ph.max(16) & !1).min(dh);
-            scale_bgra(&buffer, pw as usize, ph as usize)
-        });
+        let preview = norm_preview.and_then(|(pw, ph)| scale_bgra(&buffer, pw as usize, ph as usize));
         Some(PendingRender { buffer, preview })
     }
 
@@ -486,9 +620,15 @@ impl Compositor {
     }
 
     pub fn render_preview_from_output(&mut self, output: &PixelBuffer, pw: u32, ph: u32) -> Option<PixelBuffer> {
-        let pw = (pw.max(16) & !1) as usize;
-        let ph = (ph.max(16) & !1) as usize;
-        if output.width() == pw && output.height() == ph {
+        let pw = pw.max(16) & !1;
+        let ph = ph.max(16) & !1;
+        if let Some(gpu) = &mut self.gpu
+            && let Ok(prev) = gpu.downscale_to_cpu_preview(output, pw, ph)
+        {
+            return Some(prev);
+        }
+        let (pw, ph) = (pw as usize, ph as usize);
+        if output.width() == pw && output.height() == ph && !output.is_gpu() {
             return Some(output.clone());
         }
         scale_bgra(output, pw, ph)
@@ -537,10 +677,15 @@ fn shape_for(source: &Source, w: f32, h: f32) -> Option<Shape> {
         Mask::Rounded => source.effects.radius.min(w.min(h) * 0.5),
         Mask::Circle => w.min(h) * 0.5,
     };
-    if radius <= 0.0 && source.effects.border_width <= 0.0 {
+    if radius <= 0.0 && source.effects.border_width <= 0.0 && !source.effects.shadow {
         return None;
     }
-    Some(Shape { radius, border: source.effects.border_width, border_rgb: source.effects.border_rgb })
+    Some(Shape {
+        radius,
+        border: source.effects.border_width,
+        border_rgb: source.effects.border_rgb,
+        shadow: source.effects.shadow,
+    })
 }
 
 fn push_fitted(layers: &mut Vec<Layer>, source: &Source, buf: PixelBuffer) {
@@ -732,8 +877,7 @@ fn blit_over(dst: &mut [u8], dw: usize, dh: usize, src: &PixelBuffer, ox: usize,
 }
 
 fn deferred_program(layers: &[Layer], target: Target, canvas: (u32, u32)) -> Option<PixelBuffer> {
-    if target != Target::Program || layers.len() < 2
-        || std::env::var("PHOENIX_LIVE_D3D11").as_deref() != Ok("1") {
+    if target != Target::Program || layers.len() < 2 || !gpu_acceleration_enabled() {
         return None;
     }
     let mut rects = Vec::with_capacity(layers.len());
@@ -1022,7 +1166,7 @@ fn scale_opacity(a: &PixelBuffer, opacity: f32) -> Option<PixelBuffer> {
 #[cfg(test)]
 #[test]
 fn preview_resizing_preserves_program_and_canvas_changes_invalidate_it() {
-    let mut compositor = Compositor::new(MetalResources { adapter_name: "test".into() });
+    let mut compositor = Compositor::new(MetalResources { adapter_name: "test".into(), studio: None });
     compositor.set_canvas(64, 32);
     let layer = compositor.full_layer(PixelBuffer::solid(64, 32, 0x1199de).unwrap(), 1.0);
     let layers = [layer];
@@ -1036,6 +1180,29 @@ fn preview_resizing_preserves_program_and_canvas_changes_invalidate_it() {
     let d = compositor.submit_frame(&layers, Target::Preview(32, 16), None).unwrap();
     assert!(!c.buffer.ptr_eq(&d.buffer));
     assert_eq!(&d.buffer.bgra()[124..128], &[0, 0, 0, 255]);
+}
+
+#[cfg(test)]
+#[test]
+fn d3d11_compositor_renders_gpu_program_and_preview_resizes() {
+    let Some(res) = MetalResources::prepare() else { return };
+    if res.studio.is_none() {
+        return;
+    }
+    let mut compositor = Compositor::new(res);
+    compositor.set_canvas(128, 64);
+    let layer = compositor.full_layer(PixelBuffer::solid(128, 64, 0x1199de).unwrap(), 1.0);
+    let layers = [layer];
+    let a = compositor.submit_frame(&layers, Target::Program, Some((64, 32))).unwrap();
+    assert!(a.buffer.is_gpu());
+    let b = compositor.submit_frame(&layers, Target::Program, Some((96, 48))).unwrap();
+    assert!(a.buffer.ptr_eq(&b.buffer));
+    let pv = b.preview.unwrap();
+    assert!(!pv.is_gpu());
+    assert_eq!((pv.width(), pv.height()), (96, 48));
+    assert!(pv.bgra()[0].abs_diff(0xde) <= 3);
+    assert!(pv.bgra()[1].abs_diff(0x99) <= 3);
+    assert!(pv.bgra()[2].abs_diff(0x11) <= 3);
 }
 
 #[cfg(test)]

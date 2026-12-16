@@ -879,6 +879,19 @@ impl Engine {
         self.inner.preview.lock()[ix(canvas)].clone()
     }
 
+    /// Takes ownership of the latest preview frame when its ID differs from `last_id`
+    /// so the Windows UI can build a `RenderImage` with zero extra full-frame copy.
+    #[cfg(target_os = "windows")]
+    pub fn take_preview_if_new(&self, canvas: Canvas, last_id: Option<u64>) -> Option<PixelBuffer> {
+        let mut guard = self.inner.preview.lock();
+        let slot = &mut guard[ix(canvas)];
+        if slot.as_ref().is_some_and(|f| Some(f.id()) != last_id) {
+            slot.take()
+        } else {
+            None
+        }
+    }
+
     pub fn set_preview_size(&self, canvas: Canvas, width: u32, height: u32) {
         let size = (width.clamp(64, 3840), height.clamp(64, 3840));
         let mut current = self.inner.preview_size.lock();

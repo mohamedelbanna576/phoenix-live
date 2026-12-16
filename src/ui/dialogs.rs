@@ -181,7 +181,14 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
 /// Contenedores que AVFoundation sabe abrir.
 fn is_supported_video(path: &std::path::Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2")
+    #[cfg(target_os = "windows")]
+    {
+        matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2" | "avi" | "mkv" | "webm" | "wmv" | "asf" | "ts" | "m2ts")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2")
+    }
 }
 
 /// Una pantalla tal y como se ofrece para elegirla.

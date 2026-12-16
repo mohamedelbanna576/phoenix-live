@@ -2193,7 +2193,7 @@ struct PreviewView {
     engine: Engine,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     #[cfg(target_os = "windows")]
-    win_images: [Option<(crate::engine::sys::PixelBuffer, std::sync::Arc<RenderImage>)>; 2],
+    win_images: [Option<(u64, std::sync::Arc<RenderImage>)>; 2],
     #[cfg(test)]
     renders: usize,
     _subs: [Subscription; 2],
@@ -2469,27 +2469,30 @@ impl Render for PreviewView {
         });
         let empty = m.config.active_scene().sources.is_empty();
         self.engine.preview_seen();
+        #[cfg(not(target_os = "windows"))]
         let frames: ArrayVec<(Canvas, crate::engine::sys::PixelBuffer), 2> =
             canvases.iter().filter_map(|(c, _)| Some((*c, self.engine.preview_frame(*c)?))).collect();
         #[cfg(target_os = "windows")]
-        let win_frames: ArrayVec<(Canvas, std::sync::Arc<RenderImage>), 2> = frames
+        let frames: ArrayVec<(Canvas, crate::engine::sys::PixelBuffer), 2> = ArrayVec::new();
+        #[cfg(target_os = "windows")]
+        let win_frames: ArrayVec<(Canvas, std::sync::Arc<RenderImage>), 2> = canvases
             .iter()
-            .filter_map(|(c, frame)| {
+            .filter_map(|(c, _)| {
                 let ix = usize::from(*c == Canvas::Vertical);
-                if let Some((prev_buf, prev_img)) = &self.win_images[ix]
-                    && prev_buf.ptr_eq(frame)
-                {
-                    return Some((*c, prev_img.clone()));
+                let prev_id = self.win_images[ix].as_ref().map(|(id, _)| *id);
+                if let Some(frame) = self.engine.take_preview_if_new(*c, prev_id) {
+                    let frame_id = frame.id();
+                    let w = frame.width() as u32;
+                    let h = frame.height() as u32;
+                    let raw = frame.into_tight_bgra()?;
+                    let img_buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, raw)?;
+                    let render_img = std::sync::Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img_buf)]));
+                    if let Some((_, old_img)) = self.win_images[ix].replace((frame_id, render_img.clone())) {
+                        let _ = window.drop_image(old_img);
+                    }
+                    return Some((*c, render_img));
                 }
-                let w = frame.width() as u32;
-                let h = frame.height() as u32;
-                let raw = frame.bgra().get(..(w as usize) * (h as usize) * 4)?.to_vec();
-                let img_buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, raw)?;
-                let render_img = std::sync::Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img_buf)]));
-                if let Some((_, old_img)) = self.win_images[ix].replace((frame.clone(), render_img.clone())) {
-                    let _ = window.drop_image(old_img);
-                }
-                Some((*c, render_img))
+                self.win_images[ix].as_ref().map(|(_, img)| (*c, img.clone()))
             })
             .collect();
         let hide_chat = self.hide_chat_buttons(cx);
