@@ -21,7 +21,9 @@ pub struct PixelBufferData {
     /// True when every pixel is known to have alpha == 255 (e.g. display/camera frames).
     pub opaque: bool,
     /// Top-down 32-bit BGRA pixels (length >= height * stride).
-    pub bgra: Vec<u8>,
+    bgra: Vec<u8>,
+    pub(super) layers: Vec<(PixelBuffer, usize, usize)>,
+    flattened: std::sync::OnceLock<Vec<u8>>,
 }
 
 /// Thread-safe, zero-copy-cloneable BGRA video frame buffer.
@@ -43,7 +45,7 @@ impl PixelBuffer {
             return None;
         }
         let id = NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
-        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: false, bgra })))
+        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: false, bgra, layers: Vec::new(), flattened: Default::default() })))
     }
 
     pub fn new_bgra_opaque(width: usize, height: usize, bgra: Vec<u8>) -> Option<Self> {
@@ -52,7 +54,7 @@ impl PixelBuffer {
             return None;
         }
         let id = NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
-        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: true, bgra })))
+        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: true, bgra, layers: Vec::new(), flattened: Default::default() })))
     }
 
     pub fn new_bgra_strided(width: usize, height: usize, stride: usize, bgra: Vec<u8>) -> Option<Self> {
@@ -60,7 +62,7 @@ impl PixelBuffer {
             return None;
         }
         let id = NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed);
-        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: false, bgra })))
+        Some(Self(Arc::new(PixelBufferData { id, width, height, stride, opaque: false, bgra, layers: Vec::new(), flattened: Default::default() })))
     }
 
     pub fn solid(width: usize, height: usize, rgb: u32) -> Option<Self> {
@@ -75,7 +77,7 @@ impl PixelBuffer {
         for _ in 0..count {
             bgra.extend_from_slice(&[b, g, r, 255]);
         }
-        Self::new_bgra(width, height, bgra)
+        Self::new_bgra_opaque(width, height, bgra)
     }
 
     pub fn width(&self) -> usize {
@@ -91,7 +93,42 @@ impl PixelBuffer {
     }
 
     pub fn bgra(&self) -> &[u8] {
-        &self.0.bgra
+        if self.0.layers.is_empty() {
+            return &self.0.bgra;
+        }
+        self.0.flattened.get_or_init(|| {
+            let mut dst = vec![0; self.stride() * self.height()];
+            for (frame, x, y) in &self.0.layers {
+                for row in 0..frame.height() {
+                    let offset = (row + y) * self.stride() + x * 4;
+                    let src = row * frame.stride();
+                    let len = frame.width() * 4;
+                    dst[offset..offset + len].copy_from_slice(&frame.bgra()[src..src + len]);
+                }
+            }
+            dst
+        })
+    }
+
+    /// Defer compositing until the encoder uploads the layers or a CPU consumer reads them.
+    pub fn opaque_layers(layers: Vec<(Self, usize, usize)>) -> Option<Self> {
+        let (base, 0, 0) = layers.first()? else { return None };
+        let (width, height) = (base.width(), base.height());
+        for (frame, x, y) in &layers {
+            if !frame.is_opaque() || frame.is_layered()
+                || x.checked_add(frame.width())? > width || y.checked_add(frame.height())? > height {
+                return None;
+            }
+        }
+        Some(Self(Arc::new(PixelBufferData {
+            id: NEXT_BUF_ID.fetch_add(1, Ordering::Relaxed),
+            width, height, stride: width * 4, opaque: true,
+            bgra: Vec::new(), layers, flattened: Default::default(),
+        })))
+    }
+
+    pub fn is_layered(&self) -> bool {
+        !self.0.layers.is_empty()
     }
 
     pub fn is_planar(&self) -> bool {
@@ -131,7 +168,7 @@ impl PixelBuffer {
         let src_w = self.0.width;
         let src_h = self.0.height;
         let src_stride = self.0.stride;
-        let src = &self.0.bgra;
+        let src = self.bgra();
 
         if src_w == w && src_h == h {
             type Converter = unsafe fn(&[u8], &[u8], &mut [u8], &mut [u8], &mut [u8]);

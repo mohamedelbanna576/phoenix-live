@@ -1,6 +1,7 @@
 //! Windows Media Foundation camera capture, video file decoding, and H.264 video encoding.
 
 use super::aac::ensure_mf;
+use super::video_gpu::GpuConverter;
 use super::cv::PixelBuffer;
 use anyhow::{Result, bail};
 use std::os::windows::ffi::OsStrExt;
@@ -14,7 +15,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
     MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
     MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFAudioFormat_Float, MFCreateAttributes, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFCreateSourceReaderFromMediaSource, MFCreateSourceReaderFromURL,
     MFEnumDeviceSources, MFMediaType_Audio, MFMediaType_Video, MFT_CATEGORY_VIDEO_ENCODER,
@@ -237,7 +238,7 @@ pub struct VideoFileReader {
     pub audio_channels: u32,
     pub audio_rate: u32,
     video_stream: u32,
-    audio_stream: u32,
+    audio_stream: Option<u32>,
 }
 
 pub enum DecodedMedia {
@@ -262,11 +263,27 @@ impl VideoFileReader {
             }
             let reader = MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), attrs.as_ref())?;
 
+            // FIRST_* are selectors, not the stream IDs returned by ReadSample.
+            // MP4 sources can expose audio before video or include other tracks.
+            let mut video = None;
+            let mut audio = None;
+            for index in 0..128 {
+                let Ok(ty) = reader.GetNativeMediaType(index, 0) else { break };
+                let major = ty.GetGUID(&MF_MT_MAJOR_TYPE)?;
+                if major == MFMediaType_Video && video.is_none() {
+                    video = Some(index);
+                } else if major == MFMediaType_Audio && audio.is_none() {
+                    audio = Some(index);
+                }
+            }
+            let Some(video_stream) = video else { bail!("No video stream") };
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(video_stream, true)?;
             let vtype = MFCreateMediaType()?;
             vtype.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             vtype.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-            reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &vtype)?;
-            let actual_v = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)?;
+            reader.SetCurrentMediaType(video_stream, None, &vtype)?;
+            let actual_v = reader.GetCurrentMediaType(video_stream)?;
             let packed = actual_v.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let width = ((packed >> 32) as u32).max(2) as usize;
             let height = ((packed & 0xFFFF_FFFF) as u32).max(2) as usize;
@@ -274,14 +291,15 @@ impl VideoFileReader {
             let mut has_audio = false;
             let mut audio_channels = 2u32;
             let mut audio_rate = 48_000u32;
-            if let Ok(atype) = MFCreateMediaType() {
+            if let Some(index) = audio && let Ok(atype) = MFCreateMediaType() {
                 let _ = atype.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
                 let _ = atype.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float);
                 if reader
-                    .SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &atype)
+                    .SetCurrentMediaType(index, None, &atype)
                     .is_ok()
                 {
-                    if let Ok(actual_a) = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32) {
+                    if let Ok(actual_a) = reader.GetCurrentMediaType(index) {
+                        reader.SetStreamSelection(index, true)?;
                         has_audio = true;
                         audio_channels = actual_a.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2).max(1);
                         audio_rate = actual_a.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48_000).max(8000);
@@ -296,8 +314,8 @@ impl VideoFileReader {
                 has_audio,
                 audio_channels,
                 audio_rate,
-                video_stream: MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                audio_stream: MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                video_stream,
+                audio_stream: audio.filter(|_| has_audio),
             })
         }
     }
@@ -334,7 +352,7 @@ impl VideoFileReader {
 
             let mut out = None;
             if !ptr.is_null() && cur_len > 0 {
-                let is_video = stream_ix == 0 || stream_ix == self.video_stream;
+                let is_video = stream_ix == self.video_stream;
                 if is_video && cur_len as usize >= self.width * self.height * 4 {
                     let len = self.width * self.height * 4;
                     let mut pixels = vec![0u8; len];
@@ -342,10 +360,10 @@ impl VideoFileReader {
                     for px in pixels.chunks_exact_mut(4) {
                         px[3] = 255;
                     }
-                    if let Some(frame) = PixelBuffer::new_bgra(self.width, self.height, pixels) {
+                    if let Some(frame) = PixelBuffer::new_bgra_opaque(self.width, self.height, pixels) {
                         out = Some(DecodedMedia::Video { pts_secs, frame });
                     }
-                } else if self.has_audio && (stream_ix == 1 || stream_ix == self.audio_stream) {
+                } else if self.has_audio && Some(stream_ix) == self.audio_stream {
                     let count = (cur_len as usize) / 4;
                     let slice = std::slice::from_raw_parts(ptr.cast::<f32>(), count);
                     out = Some(DecodedMedia::Audio {
@@ -376,6 +394,7 @@ pub struct H264Encoder {
     width: u32,
     height: u32,
     fps: u32,
+    gpu: Option<GpuConverter>,
     nv12_buf: Vec<u8>,
     last_frame: Option<PixelBuffer>,
     avcc: Option<Vec<u8>>,
@@ -506,7 +525,7 @@ unsafe fn try_open_hardware_h264(
     bps: u32,
     keyframe_sec: u32,
     mf_profile: u32,
-) -> Option<(IMFTransform, Option<IMFMediaEventGenerator>, IMFActivate, bool, String)> {
+) -> Option<(IMFTransform, Option<IMFMediaEventGenerator>, IMFActivate, bool, String, Option<GpuConverter>)> {
     // SAFETY: Enumerates and activates Media Foundation hardware H.264 encoder MFTs.
     unsafe {
         let out_reg = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
@@ -564,9 +583,21 @@ unsafe fn try_open_hardware_h264(
             let Ok(mft) = act.ActivateObject::<IMFTransform>() else {
                 continue;
             };
+            let gpu = if std::env::var("PHOENIX_LIVE_D3D11").as_deref() == Ok("1") {
+                if let Ok(attrs) = mft.GetAttributes() {
+                    let _ = attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1);
+                }
+                match GpuConverter::open(&mft, &act, width, height, fps) {
+                    Ok(gpu) => Some(gpu),
+                    Err(e) => {
+                        log::warn!("D3D11 input unavailable on {name}: {e:#}");
+                        None
+                    }
+                }
+            } else { None };
             match configure_h264_mft(&mft, width, height, fps, bps, keyframe_sec, mf_profile) {
                 Ok((event_gen, provides_samples)) => {
-                    return Some((mft, event_gen, act, provides_samples, name));
+                    return Some((mft, event_gen, act, provides_samples, name, gpu));
                 }
                 Err(e) => {
                     log::warn!("Hardware H.264 MFT '{name}' unavailable ({e}); trying next encoder");
@@ -602,23 +633,23 @@ impl H264Encoder {
         };
 
         // SAFETY: Standard Media Foundation H.264 encoder MFT creation & stream type setup.
-        let (mft, event_gen, activation, provides_samples) = unsafe {
+        let (mft, event_gen, activation, provides_samples, gpu) = unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if prefer_hardware
-                && let Some((mft, event_gen, activation, provides_samples, name)) =
+                && let Some((mft, event_gen, activation, provides_samples, name, gpu)) =
                     try_open_hardware_h264(width, height, fps, bps, keyframe_sec, mf_profile)
             {
                 log::info!(
                     "H.264 encoder active: {name} (hardware=true, async={}, provides_samples={provides_samples})",
                     event_gen.is_some()
                 );
-                (mft, event_gen, Some(activation), provides_samples)
+                (mft, event_gen, Some(activation), provides_samples, gpu)
             } else {
                 let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)?;
                 let (event_gen, provides_samples) =
                     configure_h264_mft(&mft, width, height, fps, bps, keyframe_sec, mf_profile)?;
                 log::info!("H.264 encoder active: Microsoft Software H.264 MFT (hardware=false)");
-                (mft, event_gen, None, provides_samples)
+                (mft, event_gen, None, provides_samples, None)
             }
         };
 
@@ -631,7 +662,8 @@ impl H264Encoder {
             width,
             height,
             fps,
-            nv12_buf: Vec::with_capacity((width as usize) * (height as usize) * 3 / 2),
+            gpu,
+            nv12_buf: Vec::new(),
             last_frame: None,
             avcc: None,
             sps: None,
@@ -746,18 +778,24 @@ impl H264Encoder {
         }
     }
 
-    pub fn encode(&mut self, frame: &PixelBuffer, pts_ms: u64, duration_ms: u64, force_keyframe: bool) -> Result<Vec<EncodedH264>> {
+    fn input_buffer(&mut self, frame: &PixelBuffer) -> Result<windows::Win32::Media::MediaFoundation::IMFMediaBuffer> {
+        if let Some(gpu) = &mut self.gpu {
+            match gpu.convert(frame) {
+                Ok(buf) => return Ok(buf),
+                Err(error) => {
+                    log::warn!("Falling back to CPU conversion: {error:#}");
+                    self.gpu = None;
+                    self.last_frame = None;
+                }
+            }
+        }
         let unchanged = !self.nv12_buf.is_empty() && self.last_frame.as_ref().is_some_and(|prev| prev.ptr_eq(frame));
         if !unchanged {
             frame.write_nv12_into(self.width as usize, self.height as usize, &mut self.nv12_buf);
             self.last_frame = Some(frame.clone());
         }
-        let pts_100ns = (pts_ms as i64) * 10_000;
-        let dur_100ns = (duration_ms.max(1) as i64) * 10_000;
-
-        // SAFETY: Submits NV12 sample to H.264 MFT (async hardware or sync) and drains encoded output.
+        // SAFETY: buffer length matches the complete packed NV12 allocation.
         unsafe {
-            let mut results = Vec::new();
             let buf = MFCreateMemoryBuffer(self.nv12_buf.len() as u32)?;
             let mut ptr = std::ptr::null_mut();
             buf.Lock(&mut ptr, None, None)?;
@@ -765,6 +803,35 @@ impl H264Encoder {
             buf.Unlock()?;
             buf.SetCurrentLength(self.nv12_buf.len() as u32)?;
 
+            Ok(buf)
+        }
+    }
+
+    fn submit_input(&mut self, sample: &windows::Win32::Media::MediaFoundation::IMFSample, frame: &PixelBuffer) -> Result<()> {
+        // SAFETY: reuse the time-stamped sample only if the MFT rejected it.
+        unsafe {
+            if let Err(error) = self.mft.ProcessInput(0, sample, 0) {
+                if self.gpu.take().is_none() {
+                    return Err(error.into());
+                }
+                log::warn!("DXGI sample rejected, retrying with CPU conversion: {error}");
+                sample.RemoveAllBuffers()?;
+                let buffer = self.input_buffer(frame)?;
+                sample.AddBuffer(&buffer)?;
+                self.mft.ProcessInput(0, sample, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn encode(&mut self, frame: &PixelBuffer, pts_ms: u64, duration_ms: u64, force_keyframe: bool) -> Result<Vec<EncodedH264>> {
+        let buf = self.input_buffer(frame)?;
+        let pts_100ns = (pts_ms as i64) * 10_000;
+        let dur_100ns = (duration_ms.max(1) as i64) * 10_000;
+
+        // SAFETY: Submits NV12 sample to H.264 MFT (async hardware or sync) and drains encoded output.
+        unsafe {
+            let mut results = Vec::new();
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buf)?;
             sample.SetSampleTime(pts_100ns)?;
@@ -807,7 +874,7 @@ impl H264Encoder {
                     {
                         let _ = codec_api.SetValue(&CODECAPI_AVENC_VIDEO_FORCE_KEY_FRAME, &VARIANT::from(1u32));
                     }
-                    self.mft.ProcessInput(0, &sample, 0)?;
+                    self.submit_input(&sample, frame)?;
                 }
 
                 // Drain any immediately completed outputs without blocking.
@@ -831,7 +898,7 @@ impl H264Encoder {
                 {
                     let _ = codec_api.SetValue(&CODECAPI_AVENC_VIDEO_FORCE_KEY_FRAME, &VARIANT::from(1u32));
                 }
-                self.mft.ProcessInput(0, &sample, 0)?;
+                self.submit_input(&sample, frame)?;
                 while self.drain_one_output(pts_ms, &mut results)? {}
             }
 
@@ -945,4 +1012,66 @@ fn build_avcc_record(sps: &[u8], pps: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(pps.len() as u16).to_be_bytes());
     out.extend_from_slice(pps);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires PHOENIX_LIVE_D3D11=1 and a DXGI-aware H.264 MFT"]
+    fn gpu_surface_colors_and_encoding() -> Result<()> {
+        use windows::Win32::Media::MediaFoundation::IMF2DBuffer;
+        let mut enc = H264Encoder::new(640, 360, 30, 2500, 2, 2, true)?;
+        anyhow::ensure!(enc.gpu.is_some(), "GPU converter not available");
+        let layers = PixelBuffer::opaque_layers(vec![
+            (PixelBuffer::solid(640, 360, 0xff0000).unwrap(), 0, 0),
+            (PixelBuffer::solid(64, 64, 0x00ff00).unwrap(), 32, 16),
+        ]).unwrap();
+        let plane: IMF2DBuffer = enc.input_buffer(&layers)?.cast()?;
+        let mut pixels = vec![0; 640 * 360 * 3 / 2];
+        // SAFETY: destination covers both planes.
+        unsafe { plane.ContiguousCopyTo(&mut pixels)? };
+        let reference = layers.to_nv12(640, 360);
+        for i in [0, 640 * 32 + 48, 640 * 32 + 96, 640 * 80 + 48] {
+            assert!(pixels[i].abs_diff(reference[i]) <= 3);
+        }
+        let mut packets = 0;
+        for n in 0..45 {
+            let color = [0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0][n % 5];
+            let frame = PixelBuffer::solid(640, 360, color).unwrap();
+            if n < 5 {
+                let buffer = enc.input_buffer(&frame)?;
+                let plane: IMF2DBuffer = buffer.cast()?;
+                let mut out = vec![0; 640 * 360 * 3 / 2];
+                // SAFETY: the vector holds the complete packed 640x360 NV12 surface.
+                unsafe { plane.ContiguousCopyTo(&mut out)? };
+                let expected = frame.to_nv12(640, 360);
+                for i in [0, 640 * 360, 640 * 360 + 1] {
+                    assert!(out[i].abs_diff(expected[i]) <= 3, "{color:x} at {i}: {} vs {}", out[i], expected[i]);
+                }
+            }
+            packets += enc.encode(&frame, n as u64 * 33, 33, n == 0)?.len();
+        }
+        anyhow::ensure!(enc.gpu.is_some() && packets >= 35, "only {packets} GPU packets");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires PHOENIX_TEST_MEDIA with a video and audio stream"]
+    fn media_contains_video_and_audio() -> Result<()> {
+        let path = std::env::var("PHOENIX_TEST_MEDIA")?;
+        let mut reader = VideoFileReader::open(Path::new(&path))?;
+        let (mut frames, mut audio) = (0, 0);
+        for _ in 0..200 {
+            match reader.next_sample()? {
+                Some(DecodedMedia::Video { .. }) => frames += 1,
+                Some(DecodedMedia::Audio { .. }) => audio += 1,
+                Some(DecodedMedia::Eof) => break,
+                _ => {}
+            }
+        }
+        anyhow::ensure!(frames > 0 && audio > 0, "{frames} frames, {audio} audio packets");
+        Ok(())
+    }
 }

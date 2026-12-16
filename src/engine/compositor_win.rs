@@ -413,10 +413,13 @@ impl Compositor {
             self.last_render = Some((keys, (dw, dh), norm_preview, buffer.clone(), preview.clone()));
             return Some(PendingRender { buffer, preview });
         }
-        let buffer = rasterize_layers(layers, self.canvas, (dw, dh))?;
+        let buffer = deferred_program(layers, target, self.canvas)
+            .or_else(|| rasterize_layers(layers, self.canvas, (dw, dh)))?;
         let preview = norm_preview.and_then(|(pw, ph)| {
             if pw == dw && ph == dh {
                 Some(buffer.clone())
+            } else if buffer.is_layered() {
+                rasterize_layers(layers, self.canvas, (pw, ph))
             } else {
                 scale_bgra(&buffer, pw as usize, ph as usize)
             }
@@ -726,6 +729,25 @@ fn blit_over(dst: &mut [u8], dw: usize, dh: usize, src: &PixelBuffer, ox: usize,
             }
         }
     }
+}
+
+fn deferred_program(layers: &[Layer], target: Target, canvas: (u32, u32)) -> Option<PixelBuffer> {
+    if target != Target::Program || layers.len() < 2
+        || std::env::var("PHOENIX_LIVE_D3D11").as_deref() != Ok("1") {
+        return None;
+    }
+    let mut rects = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let LayerContent::Frame(frame) = &layer.content else { return None };
+        if layer.opacity != 1.0 || layer.region != FULL_REGION || layer.shape.is_some()
+            || layer.x < 0.0 || layer.y < 0.0 || layer.x.fract() != 0.0 || layer.y.fract() != 0.0
+            || layer.w != frame.width() as f32 || layer.h != frame.height() as f32 {
+            return None;
+        }
+        rects.push((frame.clone(), layer.x as usize, layer.y as usize));
+    }
+    let buffer = PixelBuffer::opaque_layers(rects)?;
+    ((buffer.width(), buffer.height()) == (canvas.0 as usize, canvas.1 as usize)).then_some(buffer)
 }
 
 fn rasterize_layers(layers: &[Layer], canvas: (u32, u32), out_size: (u32, u32)) -> Option<PixelBuffer> {

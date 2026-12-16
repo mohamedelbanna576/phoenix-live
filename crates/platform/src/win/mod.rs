@@ -11,3 +11,4 @@ pub mod locale;
 pub mod media_win;
 pub mod process;
 pub mod window;
+mod video_gpu;
