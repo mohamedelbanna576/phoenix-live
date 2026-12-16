@@ -624,6 +624,7 @@ pub struct VideoFileReader {
     buf_height: usize,
     stride: i32,
     is_nv12: bool,
+    jpeg: bool,
     matrix: ColorMatrix,
     full_range: bool,
     pub has_audio: bool,
@@ -638,6 +639,19 @@ pub enum DecodedMedia {
     Video { pts_secs: f64, frame: PixelBuffer },
     Audio { pts_secs: f64, samples: Vec<f32>, channels: u32, rate: u32 },
     Eof,
+}
+
+fn file_video_meta(mt: &windows::Win32::Media::MediaFoundation::IMFMediaType, nv12: bool, jpeg: bool) -> Result<VideoTypeMeta> {
+    // SAFETY: the source reader owns a negotiated, valid media type.
+    unsafe {
+        let mut meta = parse_video_type_meta(mt, nv12)?;
+        // MJPEG commonly carries full-range JPEG YCbCr. Its default matrix is
+        // BT.601 even for HD frames. Preserve explicit decoder metadata.
+        if jpeg && nv12 && mt.GetUINT32(&MF_MT_YUV_MATRIX).is_err() {
+            meta.matrix = ColorMatrix::Bt601;
+        }
+        Ok(meta)
+    }
 }
 
 impl VideoFileReader {
@@ -714,7 +728,11 @@ impl VideoFileReader {
             )?;
             reader.SetCurrentMediaType(video_stream, None, &vtype)?;
             let actual_v = reader.GetCurrentMediaType(video_stream)?;
-            let meta = parse_video_type_meta(&actual_v, prefer_nv12)?;
+            let native = reader.GetNativeMediaType(video_stream, 0)?;
+            let jpeg = native.GetGUID(&MF_MT_SUBTYPE).ok() == Some(
+                windows::Win32::Media::MediaFoundation::MFVideoFormat_MJPG
+            );
+            let meta = file_video_meta(&actual_v, prefer_nv12, jpeg)?;
 
             let mut has_audio = false;
             let mut audio_channels = 2u32;
@@ -748,6 +766,7 @@ impl VideoFileReader {
                 buf_height: meta.buf_height,
                 stride: meta.stride,
                 is_nv12: prefer_nv12,
+                jpeg,
                 matrix: meta.matrix,
                 full_range: meta.full_range,
                 has_audio,
@@ -783,7 +802,7 @@ impl VideoFileReader {
             if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0
                 && stream_ix == self.video_stream
                 && let Ok(actual_v) = self.reader.GetCurrentMediaType(self.video_stream)
-                && let Ok(meta) = parse_video_type_meta(&actual_v, self.is_nv12)
+                && let Ok(meta) = file_video_meta(&actual_v, self.is_nv12, self.jpeg)
             {
                 self.width = meta.width;
                 self.height = meta.height;
@@ -1042,11 +1061,20 @@ unsafe fn configure_video_mft(
         };
         apply_codec_api(mft);
 
+        let mark_sdr = |mt: &windows::Win32::Media::MediaFoundation::IMFMediaType| -> Result<()> {
+            use windows::Win32::Media::MediaFoundation::*;
+            mt.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            mt.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            mt.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            mt.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+            Ok(())
+        };
         let subtype = codec.mf_subtype();
         let make_out_type = |profile: Option<u32>| -> Result<windows::Win32::Media::MediaFoundation::IMFMediaType> {
             let mt = MFCreateMediaType()?;
             mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             mt.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
+            mark_sdr(&mt)?;
             mt.SetUINT32(&MF_MT_AVG_BITRATE, bps)?;
             mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             mt.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(width, height))?;
@@ -1067,6 +1095,7 @@ unsafe fn configure_video_mft(
         let in_type = MFCreateMediaType()?;
         in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        mark_sdr(&in_type)?;
         in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         in_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(width, height))?;
         in_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(fps, 1))?;
@@ -1859,6 +1888,22 @@ mod tests {
         }
         anyhow::ensure!(frames > 0 && audio > 0, "{frames} frames, {audio} audio packets");
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a red MJPEG AVI in PHOENIX_TEST_RED"]
+    fn hd_mjpeg_uses_jpeg_matrix_when_untagged() -> Result<()> {
+        let path = std::env::var("PHOENIX_TEST_RED")?;
+        let mut reader = VideoFileReader::open(Path::new(&path))?;
+        for _ in 0..30 {
+            if let Some(DecodedMedia::Video { frame, .. }) = reader.next_sample()? {
+                let i = frame.stride() * (frame.height() / 2) + frame.width() / 2 * 4;
+                let px = &frame.bgra()[i..i + 4];
+                assert!(px[0] < 6 && px[1] < 6 && px[2] > 248, "decoded red {px:?}");
+                return Ok(());
+            }
+        }
+        anyhow::bail!("no MJPEG video frame")
     }
 
     #[test]
