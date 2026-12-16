@@ -1,5 +1,7 @@
 # Phoenix Live — Testing Strategy & Verification Results
 
+> This document describes the earlier 5a8dadf baseline. See the [development handoff](DEVELOPMENT_STATUS.md) for subsequent Windows changes and verification.
+
 ## Build Environment (Windows x64)
 
 - **OS**: Windows 11 Pro x64 (Build 26300)

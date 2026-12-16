@@ -1,5 +1,7 @@
 # Known Issues & Limitations
 
+> This document describes the earlier 5a8dadf baseline. See the [development handoff](DEVELOPMENT_STATUS.md) for subsequent Windows changes and verification.
+
 Last updated: 2026-12-16 · Branch `codex/windows-studio`
 
 ## Active Limitations (Baseline `5a8dadf`)

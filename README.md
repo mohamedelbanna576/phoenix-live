@@ -61,7 +61,7 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ### Windows development preview
 
-[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. Both paths are opt-in. The published v0.4.1 packages and benchmark below predate these changes.
+[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. This branch enables both paths by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition. The published v0.4.1 packages and benchmark below predate these changes.
 
 ## Performance on Windows
 

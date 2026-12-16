@@ -15,14 +15,14 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 
 | Feature | Windows | macOS | Notes |
 | --- | --- | --- | --- |
-| GPU-resident scene compositor | Missing (Phase 1 priority) | Implemented and verified (Metal) | Windows currently uses CPU BGRA rasterization (`compositor_win.rs`) with opt-in opaque native-size layer uploads (`PHOENIX_LIVE_D3D11=1`). |
-| GPU-based BGRA → NV12 conversion | Experimental (`PHOENIX_LIVE_D3D11=1`) | Implemented and verified (Metal) | Windows uses `ID3D11VideoProcessor`; currently allocates output texture per frame and uploads BGRA from CPU. |
-| Direct DXGI / IOSurface encoder submission | Experimental (`PHOENIX_LIVE_D3D11=1`) | Implemented and verified | Tested on NVIDIA RTX 4060 via `MFCreateDXGISurfaceBuffer`. |
-| GPU texture pooling & frame recycling | Missing | Implemented and verified (`CVPixelBufferPool`) | Windows `BufferPool` is currently a heap-allocating placeholder (`win/cv.rs`). |
-| GPU scaling, cropping, rotation, transforms | Missing (CPU nearest-neighbor) | Implemented and verified (Metal Lanczos-2) | Windows lacks rotation and uses CPU nearest-neighbor scaling. |
-| GPU rounded corners, masks, borders, shadows | Partially implemented (CPU) | Implemented and verified (Metal) | Windows CPU compositor supports rounded/circle mask & borders; shadows not rendered on Windows. |
-| GPU color correction & chroma/luma/color key | Missing | Missing | Planned in Phase 1 / Phase 5. |
-| GPU transitions (Cut, Fade, Fade to Black) | Partially implemented (CPU) | Implemented and verified (Metal) | Swipe, Slide, Luma Wipe, Stinger planned in Phase 10. |
+| GPU-resident scene compositor | Implemented on Windows | Implemented and verified (Metal) | D3D11 shaders render the program and downscale the preview. CPU fallback remains available. |
+| GPU-based BGRA → NV12 conversion | Hardware tested on NVIDIA | Implemented and verified (Metal) | D3D11 video processing with pooled surfaces. |
+| Direct DXGI / IOSurface encoder submission | Hardware tested on NVIDIA | Implemented and verified | DXGI surfaces can pass directly to a compatible encoder. |
+| GPU texture pooling & frame recycling | Partially implemented | Implemented and verified (`CVPixelBufferPool`) | The Windows D3D11 path reuses textures. Software buffers still allocate. |
+| GPU scaling, cropping, rotation, transforms | Implemented on Windows | Implemented and verified (Metal Lanczos-2) | D3D11 supports scaling, crop, rotation and horizontal or vertical flips. |
+| GPU rounded corners, masks, borders, shadows | Partially implemented | Implemented and verified (Metal) | D3D11 handles masks and borders. Software rendering has fewer effects. |
+| GPU color correction & chroma/luma/color key | Implemented on Windows | Missing | Source properties expose brightness, contrast, saturation, gamma, hue, sharpening and keying. Requires D3D11. |
+| GPU transitions (Cut, Fade, Fade to Black) | Implemented on Windows | Implemented and verified (Metal) | Directional swipes, slides and luma wipe work on D3D11 and in the Windows CPU fallback. Stinger remains open. |
 | Color management (BT.709 / BT.601 / BT.2100 / HDR) | Partially implemented | Partially implemented | BT.709 limited-range output supported; BT.601/BT.2100/HDR10/P010 planned. |
 | GPU device-loss recovery & CPU fallback | Partially implemented | Implemented and verified | Encoder falls back to CPU conversion on DXGI failure; compositor device-reset recovery needed. |
 
@@ -32,7 +32,7 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | --- | --- | --- | --- |
 | Display capture (DXGI Desktop Duplication / SCK) | Implemented and verified | Implemented and verified | Windows reads back to CPU staging texture and clones full desktop buffer when cursor enabled. |
 | Display capture (Windows Graphics Capture) | Missing | N/A | Planned alongside DXGI DD with auto-selection. |
-| Window capture (WGC / PrintWindow) | Experimental (`PHOENIX_LIVE_WGC=1`) | Implemented and verified | PrintWindow default; opt-in WGC reads back CPU pixels. Needs GPU surface path, cursor toggle, exe matching. |
+| Window capture (WGC / PrintWindow) | Partially implemented | Implemented and verified | WGC is enabled by default with PrintWindow fallback at startup. Real game compatibility needs testing. |
 | Game capture source | Missing | Missing | Planned using supported WGC / DXGI paths in Phase 2. |
 | Camera / video capture devices | Partially implemented | Implemented and verified | Media Foundation RGB32 reader works; resolution/FPS/format/properties/mirroring controls missing. |
 | Local video playback (MP4, MOV, AVI, MKV) | Partially implemented | Implemented and verified | MP4/AVI stream-selection fixed; UI picker restricts extensions to MP4/MOV/M4V; lacks DXVA hw decode, seek/pause/speed/playlists. |
@@ -61,9 +61,9 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | --- | --- | --- | --- |
 | Hardware H.264 encoding (NVENC/QSV/AMF via MF / VT) | Implemented and verified | Implemented and verified | Verified on NVIDIA RTX 4060 Laptop GPU; Intel/AMD awaiting vendor hardware testing. |
 | Software H.264 encoding | Implemented and verified | Implemented and verified | Microsoft Software H.264 MFT on Windows. |
-| Hardware HEVC (H.265) encoding | Missing on Windows | Platform-specific (VideoToolbox) | Planned via MF HEVC hardware MFT discovery on Windows. |
+| Hardware HEVC (H.265) encoding | Hardware dependent | Platform-specific (VideoToolbox) | Windows Media Foundation discovers HEVC encoders. Verify each vendor and driver independently. |
 | Hardware AV1 encoding | Missing | Missing | Planned via MF AV1 hardware MFT discovery on supported GPUs (RTX 40 series). |
-| Rate control (CBR / VBR / ABR / CQP) | Partially implemented (CBR only on Win) | Implemented and verified (CBR/ABR) | Rate control dropdown disabled on Windows; VBR/CQP/preset/B-frames/multipass planned. |
+| Rate control (CBR / VBR / ABR / CQP) | Partially implemented | Implemented and verified (CBR/ABR) | Windows supports CBR and VBR. Additional controls still need device verification. |
 | Crash-resistant MP4 recording (periodic `moov` checkpoints) | Implemented and verified | Implemented and verified | Verified 60/60 frames on codec/session switch with FFmpeg/FFprobe. |
 | MKV / Fragmented MP4 / Remux / Pause-Resume | Missing | Missing | Planned in Phase 7. |
 | Replay Buffer | Missing | Missing | Planned in Phase 7. |
@@ -77,7 +77,7 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | --- | --- | --- | --- |
 | Dual canvas (16:9 + 9:16 vertical) | Implemented and verified | Implemented and verified | Independent source layouts & outputs. |
 | Interactive preview editing (move, resize, crop, snap, undo/redo) | Implemented and verified | Implemented and verified | Multi-select, Studio Mode (Preview/Program), Multiview, Projectors planned. |
-| Stats & GPU diagnostics panel | Partially implemented | Implemented and verified | Windows currently reports 1-core CPU %, lacks GPU utilization/VRAM/render-time/encode-lag metrics. |
+| Stats & GPU diagnostics panel | Partially implemented | Implemented and verified | Normalized CPU and PDH/DXGI telemetry are available. Detailed lag metrics remain open. |
 | Localization (Spanish, English, Arabic RTL) | Partially implemented (ES/EN) | Partially implemented (ES/EN) | Arabic localization & RTL support planned. |
 | OBS Studio profile & scene importer (`--import-obs`) | Implemented and verified | Implemented and verified | Needs expanded Windows capture/filter mapping. |
 | Windows packaging (ZIP + SHA-256 / Installer) | Partially implemented (ZIP only) | Implemented and verified (`.app` ZIP) | Windows installer (MSI/NSIS/Inno) planned in Phase 20. |

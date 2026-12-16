@@ -10,9 +10,9 @@
     "phase_0_audit"
   ],
   "ci_status": {
-    "last_run_id": 49831245060,
-    "commit": "5a8dadf",
-    "conclusion": "success"
+    "commit": "38a87ba",
+    "conclusion": "success",
+    "scope": "preceding revision"
   },
   "baseline_tests": {
     "workspace_passed": 245,
@@ -28,5 +28,15 @@
     "obs_cpu_total_pct": 1.28,
     "obs_rss_mib": 374.4,
     "obs_gpu_ms_s": 355.3
+  },
+  "windows_verification": {
+    "commit": "234bc77",
+    "application_passed": 250,
+    "platform_passed": 10,
+    "failed": 0,
+    "excluded": [
+      "Twitch network tests (2)"
+    ],
+    "benchmark_pending": true
   }
 }

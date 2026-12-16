@@ -8,12 +8,12 @@ $env:PHOENIX_LIVE_WGC = "1"
 cargo run --release --locked
 ```
 
-Set either value to `"0"` and restart to restore the corresponding default. The MP4 stream-selection fix is always active.
+Set either value to `"0"` and restart to disable that path. Remove the overrides to use the application defaults. The MP4 stream-selection fix is always active.
 
 | Area | What to try | Limits |
 | --- | --- | --- |
-| D3D11 | Select hardware H.264. Check the log for `D3D11 BGRA to NV12 conversion active`. | SDR BT.709. BGRA still uploads from system memory. The encoder receives a DXGI NV12 surface directly. |
-| Layers | Place opaque, native-size frames over an opaque full-canvas frame at integer coordinates. | Cropping, resizing, transparency, effects and shapes retain CPU composition. CPU readers can still request the flattened frame. |
+| D3D11 | Select hardware H.264. Check the log for `D3D11 BGRA to NV12 conversion active`. | SDR BT.709. CPU-backed BGRA sources still require uploads. The encoder receives a DXGI NV12 surface directly. |
+| Layers | Open source properties to adjust rotation, flips, color, sharpening and chroma, color or luma keying. | These filters require D3D11. The software fallback supports simpler layers and directional transitions. CPU readers can still request the flattened frame. |
 | Window source | Select a window in the existing picker. Try a windowed application. | Windows Graphics Capture reads back pixels. The existing PrintWindow path handles startup failures. Exclusive fullscreen games remain unverified. |
 | Video source | Add an MP4 with AAC and H.264 or an AVI with PCM and MJPEG. | The reader checks track types and selects the first video and audio tracks. Codec availability depends on Windows. |
 
@@ -34,7 +34,7 @@ ffmpeg -v error -xerror -i $env:PHOENIX_LIVE_MP4_OUT -f null -
 
 The platform tests compare NV12 values against the CPU converter, check overlay boundaries, require encoded packets and decode audio and video. The window test creates a small white window and checks the center pixel. It targets only that test window.
 
-Before changing defaults, validate other GPU vendors, mixed adapters, game resizing and device loss. Repeat the [controlled benchmark](PERFORMANCE.md) on a release build before drawing conclusions about CPU usage.
+Before release, validate other GPU vendors, mixed adapters, game resizing and device loss. Repeat the [controlled benchmark](PERFORMANCE.md) on a release build before drawing conclusions about CPU usage.
 
 ## Recording regression check
 

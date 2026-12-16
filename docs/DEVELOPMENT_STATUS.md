@@ -2,7 +2,7 @@
 
 - **Repository**: `https://github.com/mohamedelbanna576/phoenix-live`
 - **Current branch**: `codex/windows-studio`
-- **Current Pull Request**: [#1](https://github.com/mohamedelbanna576/phoenix-live/pull/1) (`codex/windows-studio` → `main`, open, mergeable)
+- **Current Pull Request**: [#1](https://github.com/mohamedelbanna576/phoenix-live/pull/1) (`codex/windows-studio` → `main`, development branch)
 - **Last verified baseline commit**: `5a8dadfe10bf5a6bf3ab0a22bb524eb5504e3368`
 - **Latest CI run on baseline**: Run `49831245060` — **Success** (Windows x64, macOS Apple Silicon, JS/version validation all green)
 - **Current phase**: Phase 1 — Complete D3D11 GPU Acceleration
@@ -17,7 +17,31 @@
 - **WebView2 Runtime**: Installed (`159.0.4402.55`)
 - **OBS Studio**: Installed at `D:\obs-studio\bin\64bit\obs64.exe`
 
-## Active Technical Decisions
+## Windows milestone at 234bc77
+
+The branch now has a shared D3D11 compositor, preview downscaling, hardware video paths, WGC by default, PDH/DXGI telemetry, normalized CPU reporting and hardware-dependent HEVC recording. Windows source properties expose transforms, color adjustment, sharpening and keying. D3D11 and software composition both implement swipes, slides and luma wipe. Software composition does not reproduce the GPU-only filters.
+
+### Verification
+
+On the RTX 4060 Laptop test system, 250 application tests and 10 platform tests passed. Two Twitch network tests were excluded. The run included 50 local publication cycles and the synthetic WGC window. GPU transition tests checked endpoints and direction against solid-color fixtures. The HEVC recording test initially produced no decodable frames with a fixed 200 ms wait. It now waits for six encoded frames with an eight-second timeout and checks the file with FFprobe and FFmpeg. Three additional recording test runs passed with D3D11 forced off once and on twice. FFprobe reported 60 frames for the H.264 profile-change fixture.
+
+Use a Windows developer shell and a local MP4 containing audio and video.
+
+```powershell
+$env:PHOENIX_LIVE_D3D11 = "1"
+$env:PHOENIX_TEST_MEDIA = (Resolve-Path target/match/clip.mp4).Path
+$env:PHOENIX_LIVE_MP4_OUT = Join-Path (Get-Location) "target/resume-recording.mp4"
+cargo test --workspace --locked --offline -- --include-ignored --skip network_tests --test-threads=1
+```
+
+### Outstanding verification and development
+
+1. Check CI for the latest PR revision. The preceding commit 38a87ba passed Windows, macOS and version checks.
+2. Validate the new controls interactively, including small windows, GPU loss, fallback and alternate adapters. Test actual games separately from synthetic windows.
+3. Repeat the release benchmark against OBS with the same fixtures and settings. Published v0.4.1 data remains historical.
+4. Continue capture work, Windows browser overlays, per-application audio, DSP, replay buffer and resilient recording. See the [feature matrix](FEATURE_MATRIX.md) and [roadmap](ROADMAP.md) for remaining work.
+
+## Historical baseline decisions at 5a8dadf
 
 1. **Native D3D11 GPU Compositor (Phase 1)**:
    - Implement a shared multithreaded `D3dStudioDevice` matched to the hardware encoder adapter LUID, with clean device-lost recovery and automatic CPU fallback.
@@ -36,14 +60,3 @@
 - `cargo check --workspace --locked`: Passed (0 errors, 5 warnings)
 - `cargo test --workspace --locked -- --test-threads=1`: **245 passed, 0 failed, 9 ignored** (244 in `phoenix-live`, 1 in `phoenix-live-platform`)
 - Release build (`cargo build --release --locked`): In progress for baseline measurement
-
-## Next Implementation Tasks (Priority Order)
-
-1. Establish release-build baseline benchmark & frame timings on `5a8dadf` (with and without `PHOENIX_LIVE_D3D11=1`).
-2. Implement native D3D11 HLSL GPU compositor (`crates/platform/src/win/d3d_compositor.rs` + `video_gpu.rs` + `cv.rs`) with texture pooling, NV12 input sampling, GPU effects/masks/borders/shadows/transitions, and GPU preview downscale.
-3. Upgrade `VideoFileReader` (`media_win.rs`) to DXVA / NV12 output with buffer pooling and support AVI/MKV/WebM in UI picker.
-4. Upgrade DXGI Desktop Duplication (`cg.rs`) and WGC (`wgc.rs`) for GPU-resident frames and zero-copy cursor overlay.
-5. Upgrade `H264Encoder` + add Windows HEVC/AV1 hardware encoder discovery, real rate control (CBR/VBR/CQP), and default-on D3D11/WGC with settings toggle and automatic fallback.
-6. Upgrade Stats UI (`engine/core.rs`, `engine/gpu.rs`, `ui/gpu.rs`, `ui/main_view.rs`) with normalized CPU %, Windows PDH GPU/VRAM metrics, and real D3D11 pipeline status.
-7. Implement WASAPI Process Loopback (app-specific audio capture), expanded audio DSP (noise gate, EQ, expander, audio monitoring), WebView2 real browser source, and Replay Buffer + MKV/fMP4 recording.
-8. Run full automated + hardware + stress tests and controlled head-to-head OBS Studio release benchmark; update `README.md`, `docs/PERFORMANCE.md`, and push milestones to GitHub.
