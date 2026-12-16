@@ -1,6 +1,23 @@
 # Phoenix Live vs OBS Studio on Windows
 
-## Windows development build · 16 December 2026
+## After the BT.709 fix · 16 December 2026
+
+[Release build 10047ef](https://github.com/mohamedelbanna576/phoenix-live/commit/10047ef1a109949f550b4175b2b646644b805b06) repeated the six runs below against OBS Studio 33.0.3 on the same i7-13700H / RTX 4060 laptop. The [data and hashes](benchmark-windows-10047ef.json) identify the exact inputs. Both used a moving MJPEG/PCM AVI and logo, preview on, local RTMP, 1080p30 NVIDIA H.264 High at 6,000 kbps CBR, a two-second GOP, zero B-frames and 48 kHz stereo AAC at 160 kbps. The first ten seconds were excluded. Each sample lasted one minute. Phoenix used D3D11 and Media Foundation. OBS used NVENC P5 with quarter-resolution multipass. Internal presets cannot be matched exactly.
+
+| Run | App | CPU (one core) | CPU (total) | RSS MiB | Private MiB | GPU ms/s | Video kbps |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | phoenix | 30.2% | 1.51% | 170.1 | 296.3 | 169.9 | 5993.7 |
+| 2 | obs | 38.1% | 1.91% | 367.7 | 423.7 | 410.4 | 6000.0 |
+| 3 | obs | 27.4% | 1.37% | 361.9 | 414.5 | 447.1 | 6000.0 |
+| 4 | phoenix | 24.8% | 1.24% | 170.8 | 300.4 | 277.5 | 5999.8 |
+| 5 | phoenix | 25.1% | 1.26% | 170.9 | 296.4 | 274.6 | 6000.2 |
+| 6 | obs | 31.1% | 1.55% | 367.4 | 417.6 | 305.5 | 6000.0 |
+
+Median CPU across 20 logical processors was 1.26% for Phoenix and 1.55% for OBS. The ranges overlapped and both medians increased since the earlier session. Median RSS was 170.8 vs 367.4 MiB, private memory 296.4 vs 417.6 MiB and thread count 71.7 vs 48. GPU engine time sums activity across engines and can include concurrent work.
+
+All six runs delivered 1,800 video frames with a maximum gap of 34 ms. FFmpeg found zero freezes or silent intervals of 500 ms or longer. FFprobe reported limited BT.709 in runs 1 and 2. At 18 seconds the 64 × 64 red patch at (180, 850) measured YUV 63/103/240 vs 62/102/240. This spot check confirms a smaller color discrepancy. Overall image quality, games, browser overlays, replay and application audio remain outside this workload.
+
+## Before the BT.709 fix · 16 December 2026
 
 [Phoenix 1750b33](https://github.com/mohamedelbanna576/phoenix-live/commit/1750b33c376d498641232462beaf1b652160532b) was compiled with the locked release profile and D3D11 enabled. OBS Studio 33.0.3 ran in a separate portable installation. The same MJPEG/PCM AVI and 96 × 96 logo, preview enabled, fed a local RTMP receiver on the i7-13700H and RTX 4060 Laptop GPU. The [run data](benchmark-windows-studio.json) includes SHA-256 hashes.
 

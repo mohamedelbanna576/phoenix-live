@@ -65,19 +65,19 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ## Performance on Windows
 
-The [Windows development build](https://github.com/mohamedelbanna576/phoenix-live/commit/1750b33c376d498641232462beaf1b652160532b) used **13.2% less CPU time** and **53.1% less resident memory** than OBS Studio 33.0.3 in a local 1080p30 streaming test. Each value is the median of three 60-second runs on one laptop. CPU ranges overlapped. Both applications delivered all 1,800 expected frames per run.
+[Phoenix Live 10047ef](https://github.com/mohamedelbanna576/phoenix-live/commit/10047ef1a109949f550b4175b2b646644b805b06) and OBS Studio 33.0.3 streamed the same video and logo to a local RTMP receiver at 1080p30. Both delivered all 1,800 expected frames in each 60-second measurement. The table shows medians of three runs per app on one laptop.
 
 | Metric | Phoenix Live development | OBS Studio 33.0.3 |
 | --- | ---: | ---: |
-| CPU across 20 logical processors | 0.99% | 1.14% |
-| CPU relative to one logical processor | 19.8% | 22.8% |
-| Resident memory | 171.6 MiB | 366.2 MiB |
-| Private memory | 295.3 MiB | 416.7 MiB |
-| GPU engine time | 295.0 ms/s | 324.4 ms/s |
+| CPU across 20 logical processors | 1.26% | 1.55% |
+| CPU relative to one logical processor | 25.1% | 31.1% |
+| Resident memory | 170.8 MiB | 367.4 MiB |
+| Private memory | 296.4 MiB | 417.6 MiB |
+| GPU engine time | 274.6 ms/s | 410.4 ms/s |
 
-Source, bitrate, frame rate, output size and keyframe interval matched. Encoder controls and color output differed. The benchmark covers a moving clip and logo. It predates the new game and browser sources.
+Phoenix used 0.29 percentage points less total CPU at the median. CPU ranges overlapped. Encoder presets differ. These results cover a media scene with preview enabled and predate replay and application audio changes.
 
-[Method and individual runs](docs/PERFORMANCE.md) · [Development data](docs/benchmark-windows-studio.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
+[Method and individual runs](docs/PERFORMANCE.md) · [Measurement data](docs/benchmark-windows-10047ef.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
 
 ## Build from source
 
