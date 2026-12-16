@@ -1,93 +1,82 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Phoenix Live icon">
-</p>
-
-<h1 align="center">Phoenix Live</h1>
-
-<p align="center">
-  <b>Go live everywhere at once. Native on Windows &amp; macOS, built in Rust.</b><br>
-  A fast, lightweight alternative to OBS for multistreaming and recording.
+  <img src="docs/phoenix-live.svg" width="100%" alt="Phoenix Live — One studio for every destination">
 </p>
 
 <p align="center">
-  <a href="https://github.com/mohamedelbanna576/phoenix-live/releases"><b>Download Phoenix Live</b></a>
-  &nbsp;·&nbsp;
-  <a href="docs/GUIDE.md">Guide</a>
-  &nbsp;·&nbsp;
-  <a href="docs/DEVELOPMENT.md">Build from source</a>
+  <strong>Stream a widescreen show and a vertical feed from the same scene.</strong><br>
+  A native Rust studio for Windows and macOS with local recording and independent RTMP destinations.
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Phoenix Live with a horizontal and a vertical canvas, streaming to YouTube, Twitch, Kick and TikTok">
+  <a href="https://github.com/mohamedelbanna576/phoenix-live/releases/latest"><strong>Download Phoenix Live</strong></a>
+  &nbsp; · &nbsp; <a href="docs/GUIDE.md">User guide</a>
+  &nbsp; · &nbsp; <a href="docs/DEVELOPMENT.md">Developer guide</a>
+  &nbsp; · &nbsp; <a href="https://github.com/mohamedelbanna576/phoenix-live/issues/new/choose">Report a bug</a>
 </p>
 
-## Features
+![Phoenix Live studio showing landscape and portrait previews, scene layers and the audio mixer](docs/screenshot.png)
 
-- **Multistream** to YouTube, Twitch, Kick, Instagram, TikTok, X, Facebook or any RTMP/RTMPS server. Encoded once, sent everywhere; a dropped destination reconnects on its own.
-- **Horizontal and vertical at the same time**: a second 9:16 canvas with its own layout for TikTok, Instagram and YouTube Shorts.
-- **Twitch and YouTube built in**: sign in and the stream key sets itself. Both chats in one panel, stream title and category without leaving the app, Twitch Enhanced Broadcasting.
-- **Sources**: screen, window, camera, mic, system audio, images, video, text, countdowns, web pages (macOS) and on-screen chat.
-- **Native Windows & macOS builds**:
-  - **Windows (`PhoenixLive.exe`)**: DirectX-accelerated GPUI interface, native screen/window/camera/WASAPI audio capture, H.264/AAC encoding via Windows Media Foundation, pure-Rust RTMP(S) multistreaming and crash-safe MP4/FLV recording.
-  - **macOS (`Phoenix Live.app`)**: Zero-copy Metal compositing, VideoToolbox hardware encoding, ScreenCaptureKit, AVFoundation and Neural Engine camera background removal.
-- **Recording** to MP4 with a dedicated encoder or **Same as stream** to reuse the stream encoder. The file stays playable even if your machine loses power.
-- **Built for long streams**: adaptive bitrate when your upload struggles, and cameras, mics and captures that recover by themselves.
-- **In English and Spanish**.
+## Get Phoenix Live
 
-## Light by design
+| Platform | Download 0.4.1 | Open the app |
+| --- | --- | --- |
+| **Windows 10 / 11** · x64 | [Windows ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.4.1/PhoenixLive-0.4.1-windows-x64.zip) | Extract and launch `PhoenixLive.exe`. |
+| **macOS 14+** · Apple Silicon | [macOS ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.4.1/PhoenixLive-0.4.1-macos-arm64.zip) | Extract and move `Phoenix Live.app` to Applications. |
 
-Phoenix Live vs OBS Studio, streaming the exact same scene (1080p display capture, microphone, image overlay and text overlay):
+> [!NOTE]
+> Sign in to GitHub with repository access to download [releases and SHA-256 checksums](https://github.com/mohamedelbanna576/phoenix-live/releases). Updates are manual while this repository is private. The Windows executable is unsigned. The Mac build is ad-hoc signed without Apple notarization, so Gatekeeper may block it.
 
-| | Phoenix Live | OBS Studio 33.0.3 | Phoenix Live uses |
-| --- | --- | --- | --- |
-| Memory (RSS) | **178 MB** | 464 MB | **62 % less** |
-| Private memory | **263 MB** | 537 MB | **51 % less** |
-| GPU time | **208 ms/s** | 345 ms/s | **40 % less** |
-| App size | **32 MB** | 615 MB | **95 % less** |
-| CPU (one core) | **36 %** | 13 % | 23 pts more |
-| Threads | **65** | 52 | 13 more |
+## Your first stream
 
-<sub>Windows 11 26H2 · Intel Core i7-13700H (14C/20T) · NVIDIA GeForce RTX 4060 Laptop GPU · 16 GB RAM. H.264 1080p30 at 6000 kbps CBR (NVIDIA NVENC hardware encoder via Media Foundation in Phoenix Live, <code>obs_nvenc_h264_tex</code> in OBS Studio 33.0.3), AAC 160 kbps 48 kHz, streaming to a local RTMP server; 10 s warm-up + 60 s average (both apps delivered 2,129 frames). GPU time measured via Windows WDDM <code>\GPU Engine(*)\Utilization Percentage</code> across all engines. Reproducible with <a href="scripts/benchmark-windows.py"><code>scripts/benchmark-windows.py</code></a>.</sub>
+1. **Frame your scene.** Use **+** in Sources to add a window, camera or image. Drag the handles in the preview to resize it.
+2. **Check the mix.** Record a short clip first. Use `Ctrl+Shift+R` on Windows or `⇧⌘R` on Mac to start and stop.
+3. **Choose destinations.** Open **Settings → Stream**, add your stream keys and enable the channels you want. Hold **Start Streaming** to go live.
 
-On Windows, Phoenix Live ships as a single 32 MB native Rust executable using DXGI Desktop Duplication, Media Foundation hardware H.264 (NVENC / Quick Sync / AMF), WASAPI audio, and DirectX-accelerated GPUI — no Electron, no Chromium, no FFmpeg runtime. When nothing on screen changes, capture, compositing, preview, and NV12 conversion short-circuit without redrawing. *(Current Windows CPU is higher than OBS because overlays are composited in RAM before NVENC; full D3D11 VRAM compositing is planned to match macOS's zero-copy Metal + VideoToolbox pipeline.)*
+[Keyboard shortcuts](docs/GUIDE.md#shortcuts) · [Where to find stream keys](docs/GUIDE.md#destinations) · [OAuth setup for custom builds](docs/DEVELOPMENT.md#platform-credentials)
 
-## Download & Install
+## In the studio
 
-If no release is listed, [build from source](#build-from-source). Private repositories require GitHub access to view releases.
+| | What you can do |
+| --- | --- |
+| **Multistream** | Send video to YouTube, Twitch, Kick, TikTok, Instagram, Facebook, X or a custom RTMP(S) server. Each destination reconnects independently. |
+| **Dual layouts** | Reframe your camera and overlays for a 9:16 audience while keeping a separate 16:9 composition. |
+| **Live production** | Layer capture, video, graphics, countdowns and chat. Highlight a message or switch scenes with a shortcut. |
+| **Recording** | Reuse the live encoder with **Same as stream**, or choose an independent recording quality for your local copy. |
+| **Audio** | Mix microphone and system audio. Monitor levels before going live. |
 
-### Windows
+<details>
+<summary><strong>Platform differences</strong></summary>
 
-1. Download `PhoenixLive-…-windows-x64.zip` (or `PhoenixLive.exe`) from [Releases](https://github.com/mohamedelbanna576/phoenix-live/releases).
-2. Extract and run **PhoenixLive.exe**.
-3. Open **Settings → Stream** (`Ctrl+,`), add your stream keys and hold **Start Streaming**.
+| Capability | Windows | macOS |
+| --- | --- | --- |
+| Capture | DXGI and Windows capture APIs | ScreenCaptureKit and AVFoundation |
+| Composition | CPU in BGRA, DirectX interface | Metal on shared GPU surfaces |
+| Encoding | H.264 via Media Foundation, hardware or software | H.264 and HEVC via VideoToolbox |
+| Web overlays | Capture a browser window | Native browser source |
+| Camera background removal | Unavailable | Supported |
 
-Requires Windows 10 or Windows 11 (64-bit).
+The app supports English and Spanish. Twitch and YouTube sign-in require [platform credentials](docs/DEVELOPMENT.md#platform-credentials). You can stream with a key without configuring OAuth.
 
-### macOS
+</details>
 
-1. Download the latest `PhoenixLive-…-macos-arm64.zip` from [Releases](https://github.com/mohamedelbanna576/phoenix-live/releases).
-2. Unzip it and move **Phoenix Live** to Applications.
-3. Open it, add your stream keys in **Settings → Stream** (`⌘,`) and hold **Start Streaming**.
+## Performance
 
-Requires macOS 14 or later on Apple Silicon.
+On Windows, 0.4.1 accelerates BGRA to NV12 conversion on AVX2 processors. Resizing the preview also keeps the program frame available for reuse. [Performance notes and reproduction steps](docs/PERFORMANCE.md) explain the original OBS comparison and how the CPU percentages work.
 
 ## Build from source
 
+Install stable Rust and the [platform prerequisites](docs/DEVELOPMENT.md). Then run
+
 ```sh
-git clone https://github.com/mohamedelbanna576/phoenix-live && cd phoenix-live
-cargo build --release
+git clone https://github.com/mohamedelbanna576/phoenix-live.git
+cd phoenix-live
+cargo build --release --locked
 ```
 
-On Windows, the compiled executable is at `target\release\phoenix-live.exe` (with the embedded Phoenix Live icon). You can also run:
+For a distributable package, run `.\scripts\package-windows.ps1` in PowerShell or `sh ./scripts/bundle.sh --no-install` on macOS.
 
-```powershell
-.\scripts\package-windows.ps1
-```
+## Project
 
-Signing in to Twitch or YouTube needs your own app credentials in `.env.local`: see [Development](docs/DEVELOPMENT.md#platform-credentials).
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Builds](https://github.com/mohamedelbanna576/phoenix-live/actions/workflows/build.yml) · [Releases](https://github.com/mohamedelbanna576/phoenix-live/releases)
 
-## License
-
-Phoenix Live is free software under the [GNU GPL v3](LICENSE). See [NOTICE.md](NOTICE.md) and [TRADEMARKS.md](TRADEMARKS.md) for license and trademark terms.
-
-Third-party notices are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Platform logos are trademarks of their owners.
+Phoenix Live is distributed under [GPL v3](LICENSE). See [additional terms](NOTICE.md), [trademarks](TRADEMARKS.md) and [third-party licenses](THIRD_PARTY_LICENSES.md). Platform logos belong to their respective owners.

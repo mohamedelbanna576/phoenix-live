@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a crash, incorrect output, or unexpected behavior.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "Remove keys, tokens, personal data and private URLs. Follow SECURITY.md for security reports."
+  - type: input
+    id: version
+    attributes:
+      label: Phoenix Live version or commit
+      placeholder: "0.4.1"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system, GPU and encoder
+      placeholder: "Windows 11, RTX 4060 Laptop, H.264 NVENC"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the scene sources, canvas size, frame rate and active outputs.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted logs or screenshots
+      description: Include only the relevant lines and mask private information.

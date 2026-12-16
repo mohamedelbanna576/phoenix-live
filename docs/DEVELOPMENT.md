@@ -9,7 +9,7 @@ cargo test                     # tests
 sh ./scripts/bundle.sh         # macOS: build dist/Phoenix Live.app, sign and install
 python scripts/make-icon.py    # regenerate pixel-art Phoenix Live icons (.ico, .icns, .png)
 sh ./scripts/licenses.sh       # regenerate THIRD_PARTY_LICENSES.md after changing dependencies
-sh ./scripts/release.sh 0.4.0  # publish a macOS release
+sh ./scripts/release.sh X.Y.Z  # publish a macOS release
 ```
 
 `bundle.sh` signs with the **Developer ID Application** certificate in your keychain, or else the first code-signing identity (or `PHOENIX_LIVE_SIGN_IDENTITY`), so macOS keeps camera, mic and screen permissions between builds. If Phoenix Live is open, the new build is installed as soon as you quit it.
@@ -32,7 +32,7 @@ Environment variables with the same names work too, at build time or at run time
 ## Releases
 
 ```sh
-sh ./scripts/release.sh 0.4.1     # example for a new, unused version
+sh ./scripts/release.sh 0.4.2     # example for a new, unused version
 sh ./scripts/release.sh --dry-run   # only build and zip the current version in dist/
 ```
 
@@ -100,11 +100,12 @@ cargo test --release ui_frame_costs -- --ignored --nocapture               # CPU
 
 ## How it stays light
 
-- Capture, compositing, preview and encoding share the same IOSurface buffers: video never goes through the CPU. The Metal compositor writes NV12, the format the encoder takes.
+- Windows reuses unchanged BGRA frames, scales previews separately and checks for AVX2 support before NV12 conversion. See [the measurements](PERFORMANCE.md).
+- On macOS, capture, compositing, preview and encoding share the same IOSurface buffers: video never goes through the CPU. The Metal compositor writes NV12, the format the encoder takes.
 - An unchanged scene isn't recomposited; a still web page doesn't count as a change.
 - Expensive work only exists while used: the vertical encoder, person segmentation and each web page. With no preview, stream or recording, screen capture drops to 1 fps and the camera eventually stops.
 - The preview renders at its on-screen size and pauses when the window is hidden. Window panels are cached views, so neither preview frames nor meters rebuild them (`vendor/gpui-pre` carries two GPUI performance patches, see its `PATCHES.md`).
-- Text, countdowns and chat messages are rasterized with CoreGraphics, off the compositing thread.
+- On macOS, text, countdowns and chat messages are rasterized with CoreGraphics, off the compositing thread.
 - Own RTMP/RTMPS client and MP4/FLV muxers, no ffmpeg. Each destination writes straight from the shared packet buffer.
 - Chat clients and dropped destinations sleep until there is something to do.
 

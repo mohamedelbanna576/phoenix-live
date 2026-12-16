@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import winreg
 from pathlib import Path
 
@@ -322,8 +323,12 @@ def collect_metrics(root_pid: int, duration: int, sink: LocalRtmpSink) -> dict:
                     flush=True,
                 )
 
+        if len(samples) != duration:
+            raise RuntimeError("Application exited before all samples were collected")
+        one_core = statistics.mean(s["cpu_one_core_pct"] for s in samples)
         return {
-            "cpu_one_core_pct": round(statistics.mean(s["cpu_one_core_pct"] for s in samples), 1),
+            "cpu_one_core_pct": round(one_core, 1),
+            "cpu_time_pct": round(one_core / (psutil.cpu_count(logical=True) or 1), 2),
             "mem_rss_mb": round(statistics.mean(s["mem_rss_mb"] for s in samples), 1),
             "mem_priv_mb": round(statistics.mean(s["mem_priv_mb"] for s in samples), 1),
             "gpu_ms_s": round(statistics.mean(s["gpu_ms_s"] for s in samples), 1),
@@ -413,17 +418,23 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
         sink.stop()
 
 
+def require_obs_closed():
+    if any((proc.info["name"] or "").lower() == "obs64.exe" for proc in psutil.process_iter(["name"])):
+        raise RuntimeError("Close OBS before benchmarking so its settings can be restored safely.")
+
+
 def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
     print("\n=== OBS Studio ===", flush=True)
-    prof_name = "PhoenixBenchTmp"
+    require_obs_closed()
+    prof_name = f"PhoenixBench{uuid.uuid4().hex[:12]}"
     prof_dir = OBS_APPDATA / "basic" / "profiles" / prof_name
     scene_file = OBS_APPDATA / "basic" / "scenes" / f"{prof_name}.json"
     user_ini = OBS_APPDATA / "user.ini"
     user_ini_backup = user_ini.read_bytes() if user_ini.exists() else None
-    prof_dir.mkdir(parents=True, exist_ok=True)
+    prof_dir.mkdir(parents=True, exist_ok=False)
 
     (prof_dir / "basic.ini").write_text(
-        "[General]\nName=PhoenixBenchTmp\n\n[Output]\nMode=Advanced\n\n[Stream1]\nIgnoreRecommended=true\n\n"
+        f"[General]\nName={prof_name}\n\n[Output]\nMode=Advanced\n\n[Stream1]\nIgnoreRecommended=true\n\n"
         "[AdvOut]\nApplyServiceSettings=false\nTrackIndex=1\nEncoder=obs_nvenc_h264_tex\nAudioEncoder=ffmpeg_aac\nTrack1Bitrate=160\n\n"
         "[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1920\nOutputCY=1080\nFPSType=0\nFPSCommon=30\nFPSInt=30\nFPSNum=30\nFPSDen=1\n\n"
         "[Audio]\nSampleRate=48000\nChannelSetup=Stereo\n",
@@ -457,7 +468,7 @@ def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
                     "items": [
                         {"name": "Primary Display", "id": 1, "visible": True, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}},
                         {"name": "Mic/Aux", "id": 2, "visible": True, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}},
-                        {"name": "Logo Overlay", "id": 3, "visible": True, "pos": {"x": 36.0, "y": 36.0}, "scale": {"x": 0.375, "y": 0.375}},
+                        {"name": "Logo Overlay", "id": 3, "visible": True, "pos": {"x": 36.0, "y": 36.0}, "scale": {"x": 0.1875, "y": 0.1875}},
                         {"name": "Label Overlay", "id": 4, "visible": True, "pos": {"x": 152.0, "y": 58.0}, "scale": {"x": 1.0, "y": 1.0}},
                     ],
                 },
@@ -511,8 +522,11 @@ def main():
     ap.add_argument("--obs-exe", default=None)
     args = ap.parse_args()
 
+    if args.duration < 1 or args.warmup < 0:
+        ap.error("Duration must be positive and warm-up must be nonnegative.")
     phoenix_exe = find_phoenix_exe(args.phoenix_exe)
     obs_exe = find_obs_exe(args.obs_exe)
+    require_obs_closed()
 
     with tempfile.TemporaryDirectory(prefix="phoenix-bench-") as tmp:
         p = run_phoenix(phoenix_exe, Path(tmp), args.warmup, args.duration)
@@ -525,11 +539,12 @@ def main():
         ("Private memory", "mem_priv_mb", "MB"),
         ("GPU time", "gpu_ms_s", "ms/s"),
         ("CPU (one core)", "cpu_one_core_pct", "%"),
+        ("CPU (all threads)", "cpu_time_pct", "%"),
         ("Threads", "threads", ""),
     ]:
         pv, ov = p[key], o[key]
         diff = ((ov - pv) / ov * 100.0) if ov > 0 else 0.0
-        print(f"  {label:16s}: Phoenix={pv:6.1f} {unit:4s} | OBS={ov:6.1f} {unit:4s} | diff={diff:+5.1f}%")
+        print(f"  {label:16s}: Phoenix={pv:6.2f} {unit:4s} | OBS={ov:6.2f} {unit:4s} | diff={diff:+5.1f}%")
 
 
 if __name__ == "__main__":

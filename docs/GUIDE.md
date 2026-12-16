@@ -2,7 +2,7 @@
 
 ## Getting started
 
-1. Open **Settings → Stream** (`Ctrl+,` on Windows / `⌘,` on macOS), paste the stream key of each platform and turn it on. For Twitch and YouTube, **Connect** fills it in for you.
+1. Open **Settings → Stream** (`Ctrl+,` on Windows / `⌘,` on macOS), paste the stream key of each platform and turn it on. For Twitch and YouTube, **Connect** can fill it in on builds with [OAuth credentials](DEVELOPMENT.md#platform-credentials). Use stream keys with the standard downloads.
 2. Add sources with **+** in the Sources panel. Drag them in the preview to move and resize (they snap to edges and center; hold `Shift` to resize freely).
 3. Hold **Start Streaming** until it fills up (or press `Ctrl+Shift+S` / `⇧⌘S`). Stopping works the same way.
 

@@ -41,7 +41,7 @@
   --surface: #0a0a0c;
   --ink: #ededed;
   --text: #a3a3a8;
-  --muted: #7c7c83;
+  --muted: #95959d;
   --line: #222226;
   --line-soft: #151518;
   --off: #2c2c31;
@@ -547,6 +547,7 @@ h2 {
 
 .legend {
   display: flex;
+  flex-wrap: wrap;
   gap: 20px;
   font-size: 14px;
 }
@@ -569,6 +570,11 @@ h2 {
 
 .key-obs::before {
   background: var(--off);
+}
+
+.bench-link {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .metrics {
