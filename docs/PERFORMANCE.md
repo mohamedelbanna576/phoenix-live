@@ -1,5 +1,29 @@
 # Phoenix Live vs OBS Studio on Windows
 
+## Windows development build · 16 December 2026
+
+[Phoenix 1750b33](https://github.com/mohamedelbanna576/phoenix-live/commit/1750b33c376d498641232462beaf1b652160532b) was compiled with the locked release profile and D3D11 enabled. OBS Studio 33.0.3 ran in a separate portable installation. The same MJPEG/PCM AVI and 96 × 96 logo, preview enabled, fed a local RTMP receiver on the i7-13700H and RTX 4060 Laptop GPU. The [run data](benchmark-windows-studio.json) includes SHA-256 hashes.
+
+Each run had 10 seconds of warm-up and 60 seconds of measurement. Both applications used 1080p30, NVIDIA H.264 High, 6,000 kbps CBR, two-second keyframes, zero B-frames and 160 kbps stereo AAC at 48 kHz. Phoenix logged a hardware NVIDIA Media Foundation transform with direct DXGI input. OBS logged NVENC P5 with quarter-resolution multipass and lookahead off. Media Foundation does not expose an exact equivalent preset.
+
+| Run | App | CPU (one core) | CPU (total) | RSS MiB | Private MiB | GPU ms/s | Video kbps |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | phoenix | 19.8% | 0.99% | 171.6 | 294.4 | 290.0 | 6007.9 |
+| 2 | obs | 22.8% | 1.14% | 367.2 | 415.5 | 343.8 | 5999.7 |
+| 3 | obs | 21.2% | 1.06% | 366.2 | 419.1 | 322.7 | 6000.0 |
+| 4 | phoenix | 21.6% | 1.08% | 68.2 | 295.3 | 296.4 | 5997.6 |
+| 5 | phoenix | 19.6% | 0.98% | 173.3 | 296.1 | 295.0 | 6004.1 |
+| 6 | obs | 34.4% | 1.72% | 323.4 | 416.7 | 324.4 | 6000.2 |
+
+Median total CPU was **0.99% vs 1.14%** and median RSS was **171.6 vs 366.2 MiB**. The difference in total CPU was 0.15 percentage points. Phoenix used more threads (71.7 vs 46.9). The unusual RSS drop in run 4 and CPU spike in run 6 are included. Three repetitions are insufficient to generalize to games, browser overlays, or other hardware.
+
+FFprobe counted 1,800 frames in each measurement window, with a maximum timestamp gap of 34 ms. FFmpeg decoded all six streams without detecting freezes or silence lasting at least 0.5 seconds. A spot check at 18 seconds found the logo in both outputs. The test pattern was at different animation phases. The red patch at (180, 850) measured YUV 77/94/230 in Phoenix run 1 and 62/102/240 in OBS run 2. OBS signaled limited BT.709. Phoenix did not signal the color matrix. This comparison measures resource usage and frame delivery. Equal visual quality has not been established.
+
+Use the reproduction steps below with the development executable and a separate output JSON. The comparison predates subsequent capture and color changes.
+
+## Historical release benchmark · v0.4.1
+
+
 16 December 2026 · [Phoenix Live 0.4.1](https://github.com/mohamedelbanna576/phoenix-live/releases/tag/v0.4.1) · OBS Studio 33.0.3
 
 **OBS used 56.2% less CPU time. Phoenix Live used 46.9% less resident memory.** Both streamed the same moving video and logo over local RTMP at 1080p30 with NVIDIA H.264. These are medians of three 60-second runs per app on one Windows laptop.

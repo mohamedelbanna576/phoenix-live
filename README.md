@@ -61,22 +61,23 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ### Windows development preview
 
-[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. This branch enables both paths by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition. The published v0.4.1 packages and benchmark below predate these changes.
+[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. This branch enables both paths by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition. The published v0.4.1 packages predate these changes.
 
 ## Performance on Windows
 
-**OBS used 56.2% less CPU time. Phoenix Live used 46.9% less resident memory.** Both streamed the same moving video and logo over local RTMP at 1080p30 with NVIDIA H.264. These are medians of three 60-second runs per app on one Windows laptop.
+The [Windows development build](https://github.com/mohamedelbanna576/phoenix-live/commit/1750b33c376d498641232462beaf1b652160532b) used **13.2% less CPU time** and **53.1% less resident memory** than OBS Studio 33.0.3 in a local 1080p30 streaming test. Each value is the median of three 60-second runs on one laptop. CPU ranges overlapped. Both applications delivered all 1,800 expected frames per run.
 
-| Metric | Phoenix Live 0.4.1 | OBS Studio 33.0.3 |
+| Metric | Phoenix Live development | OBS Studio 33.0.3 |
 | --- | ---: | ---: |
-| CPU time across 20 logical processors | 2.92% | 1.28% |
-| CPU relative to one logical processor | 58.5% | 25.6% |
-| Resident memory | 198.9 MiB | 374.4 MiB |
-| Private memory | 270.6 MiB | 415.2 MiB |
-| GPU engine time | 315.9 ms/s | 355.3 ms/s |
-| Received video frames in 60 seconds | 1800 | 1800 |
+| CPU across 20 logical processors | 0.99% | 1.14% |
+| CPU relative to one logical processor | 19.8% | 22.8% |
+| Resident memory | 171.6 MiB | 366.2 MiB |
+| Private memory | 295.3 MiB | 416.7 MiB |
+| GPU engine time | 295.0 ms/s | 324.4 ms/s |
 
-[Method, limitations and per-run results](docs/PERFORMANCE.md) · [Raw measurements](docs/benchmark-windows.json)
+Source, bitrate, frame rate, output size and keyframe interval matched. Encoder controls and color output differed. The benchmark covers a moving clip and logo. It predates the new game and browser sources.
+
+[Method and individual runs](docs/PERFORMANCE.md) · [Development data](docs/benchmark-windows-studio.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
 
 ## Build from source
 
