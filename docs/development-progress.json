@@ -1,0 +1,32 @@
+{
+  "project": "phoenix-live",
+  "version": "0.4.1",
+  "branch": "codex/windows-studio",
+  "pull_request": 1,
+  "baseline_commit": "5a8dadfe10bf5a6bf3ab0a22bb524eb5504e3368",
+  "last_updated": "2026-12-16",
+  "current_phase": "phase_1_gpu_acceleration",
+  "completed_phases": [
+    "phase_0_audit"
+  ],
+  "ci_status": {
+    "last_run_id": 49831245060,
+    "commit": "5a8dadf",
+    "conclusion": "success"
+  },
+  "baseline_tests": {
+    "workspace_passed": 245,
+    "workspace_failed": 0,
+    "workspace_ignored": 9
+  },
+  "historical_obs_benchmark_v0_4_1": {
+    "phoenix_cpu_one_core_pct": 58.5,
+    "phoenix_cpu_total_pct": 2.92,
+    "phoenix_rss_mib": 198.9,
+    "phoenix_gpu_ms_s": 315.9,
+    "obs_cpu_one_core_pct": 25.6,
+    "obs_cpu_total_pct": 1.28,
+    "obs_rss_mib": 374.4,
+    "obs_gpu_ms_s": 355.3
+  }
+}

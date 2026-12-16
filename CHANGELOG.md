@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to Phoenix Live will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased] — Branch `codex/windows-studio`
+
+### Added
+- Project audit documentation: `docs/ARCHITECTURE.md`, `docs/FEATURE_MATRIX.md`, `docs/ROADMAP.md`, `docs/TESTING.md`, `docs/KNOWN_ISSUES.md`, `docs/DEVELOPMENT_STATUS.md`, and `docs/development-progress.json`.
+- Experimental Direct3D 11 BGRA → NV12 conversion and direct DXGI surface submission to hardware H.264 Media Foundation encoders (`PHOENIX_LIVE_D3D11=1`).
+- Experimental Windows Graphics Capture (WGC) for window sources with PrintWindow fallback (`PHOENIX_LIVE_WGC=1`).
+- GPU opaque native-size layer upload path (`PixelBuffer::opaque_layers`).
+- Hardware integration tests for D3D11 surface conversion/encoding, WGC synthetic window capture, and multi-track MP4/AVI decoding.
+
+### Fixed
+- Media Foundation video file stream selection for MP4 containers where audio precedes video or extra tracks are present.
+- Delayed H.264 hardware encoder frame delivery before closing Windows MP4 recordings (60/60 submitted frames preserved).
+
+## [0.4.1] — 2026-12-16
+
+### Added
+- DXGI Desktop Duplication display capture with automatic GDI fallback on Windows.
+- Hardware NVENC/QSV/AMF H.264 Media Foundation encoder support.
+- Controlled Windows benchmark script (`scripts/benchmark-windows.py`) and verified comparison against OBS Studio 33.0.3 (`docs/PERFORMANCE.md`).
+
+### Performance
+- AVX2-accelerated BGRA → NV12 conversion on x64 Windows (39.8% faster conversion time).
+- Unchanged frame reuse during preview resize.
+
+### Fixed
+- Eliminated DXGI black screen when switching between 60/30 FPS on Windows.
+- Preserved cached window control hitboxes for Windows titlebar dragging and closing.
+- Clean hardware encoder teardown and Windows release packaging.
