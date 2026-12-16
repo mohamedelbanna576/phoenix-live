@@ -217,6 +217,29 @@ impl Compositor {
         super::gpu::Renderer::Metal { name: self.metal.adapter_name.clone(), registry_id }
     }
 
+    /// Enables or disables Direct3D 11 GPU compositing at runtime (returns true if changed).
+    pub fn set_gpu_enabled(&mut self, enabled: bool) -> bool {
+        let effective = enabled && gpu_acceleration_enabled();
+        if effective && self.gpu.is_none() {
+            if let Ok(studio) = D3dStudioDevice::shared()
+                && let Ok(comp) = D3dCompositor::new(Arc::clone(&studio))
+            {
+                log::info!("Direct3D 11 GPU compositor enabled on {}", comp.adapter_name());
+                self.metal.adapter_name = studio.adapter_name().to_string();
+                self.metal.studio = Some(studio);
+                self.gpu = Some(comp);
+                self.last_render = None;
+                return true;
+            }
+        } else if !effective && self.gpu.is_some() {
+            log::info!("Direct3D 11 GPU compositor disabled; using CPU BGRA fallback");
+            self.gpu = None;
+            self.last_render = None;
+            return true;
+        }
+        false
+    }
+
     fn recover_gpu_if_removed(&mut self) {
         if let Some(gpu) = &self.gpu
             && gpu.is_device_removed()

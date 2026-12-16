@@ -4210,7 +4210,25 @@ fn status_bar(main: &Entity<MainView>, cx: &App) -> Div {
         })
         .child(fps_status(main, cx))
         .child(super::gpu::status_item(main, cx))
-        .child(item(Some(Icon::new(IconName::Cpu)), steady(format!("{:.1} %", s.cpu_percent), "000.0 %"), muted))
+        .child({
+            let cpu_tip = trf!(
+                "CPU de la app: {:.1} % (normalizado a {} hilos lógicos)\nEquivalente en 1 núcleo: {:.1} %\nMemoria: {:.0} MiB · Haz clic para ver estadísticas",
+                "App CPU: {:.1}% (normalized across {} logical processors)\nSingle-core equivalent: {:.1}%\nMemory: {:.0} MiB · Click for detailed stats",
+                s.cpu_percent,
+                s.logical_cpus.max(1),
+                s.cpu_one_core_percent,
+                s.mem_mb,
+            );
+            let main_for_cpu = main.clone();
+            item(Some(Icon::new(IconName::Cpu)), steady(format!("{:.1} %", s.cpu_percent), "000.0 %"), muted)
+                .id("cpu-status")
+                .px_1()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .hover(|el| el.bg(palette::row_hover()))
+                .tooltip(move |window, cx| Tooltip::new(cpu_tip.clone()).build(window, cx))
+                .on_click(move |_, window, cx| super::gpu::open(main_for_cpu.clone(), window, cx))
+        })
         .child(item(Some(Icon::new(IconName::MemoryStick)), steady(format!("{:.0} MB", s.mem_mb), "0000 MB"), muted))
 }
 

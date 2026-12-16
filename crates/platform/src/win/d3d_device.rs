@@ -339,29 +339,50 @@ pub fn preferred_encoder_adapter_luid() -> Option<u64> {
             return None;
         }
         let slice = std::slice::from_raw_parts_mut(raw_acts, count as usize);
-        let mut best: Option<(u8, u64)> = None;
+        let mut best: Option<(u8, Option<u64>, Option<u32>)> = None;
         for slot in slice.iter_mut() {
             let Some(act) = slot.take() else { continue };
             let Ok(attrs) = act.cast::<IMFAttributes>() else { continue };
-            let Ok(luid) = attrs.GetUINT64(&MFT_ENUM_ADAPTER_LUID) else { continue };
+            let luid = attrs.GetUINT64(&MFT_ENUM_ADAPTER_LUID).ok();
             let name = attr_string(&attrs, &MFT_FRIENDLY_NAME_Attribute)
                 .unwrap_or_default()
                 .to_ascii_lowercase();
-            let rank = if name.contains("nvidia") || name.contains("nvenc") {
-                0
+            let (rank, vendor_id) = if name.contains("nvidia") || name.contains("nvenc") {
+                (0u8, Some(0x10DEu32))
             } else if name.contains("amd") || name.contains("amf") {
-                1
+                (1u8, Some(0x1002u32))
             } else if name.contains("intel") || name.contains("quick sync") {
-                2
+                (2u8, Some(0x8086u32))
             } else {
-                3
+                (3u8, None)
             };
-            if best.is_none_or(|(best_rank, _)| rank < best_rank) {
-                best = Some((rank, luid));
+            if best.is_none_or(|(best_rank, best_luid, _)| {
+                rank < best_rank || (rank == best_rank && luid.is_some() && best_luid.is_none())
+            }) {
+                best = Some((rank, luid, vendor_id));
             }
         }
         CoTaskMemFree(Some(raw_acts.cast()));
-        best.map(|(_, luid)| luid)
+        let (_, luid, vendor_id) = best?;
+        if luid.is_some() {
+            return luid;
+        }
+        // `MFTEnumEx` often omits `MFT_ENUM_ADAPTER_LUID`; match the hardware encoder vendor
+        // against DXGI adapters so hybrid laptops pick the discrete GPU (e.g. RTX 4060).
+        let wanted_vendor = vendor_id?;
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut index = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            index += 1;
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            if desc.VendorId == wanted_vendor {
+                return Some(
+                    ((desc.AdapterLuid.HighPart as u64) << 32)
+                        | (desc.AdapterLuid.LowPart as u32 as u64),
+                );
+            }
+        }
+        None
     }
 }
 

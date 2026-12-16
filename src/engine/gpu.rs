@@ -29,24 +29,38 @@ pub enum Thermal {
     Critical,
 }
 
-/// Codificador activo de un lienzo y si VideoToolbox confirma que usa el chip.
+/// Codificador activo de un lienzo y si VideoToolbox/Media Foundation confirma que usa el chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncoderStatus {
     pub canvas: crate::config::Canvas,
     pub kind: EncoderKind,
-    /// `None`: VideoToolbox no lo informa.
+    /// `None`: el sistema no lo informa.
     pub hardware: Option<bool>,
     /// Para quién es, si no es el codificador del lienzo (p. ej. «Twitch 1280×720»).
     pub detail: Option<String>,
+    /// Nombre del codificador activo reportado por el sistema (p. ej. «NVIDIA H.264 Encoder MFT»).
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuStats {
     pub renderer: Renderer,
-    /// Uso de la GPU en todo el sistema (%), como el Monitor de Actividad.
+    /// Uso de la GPU en todo el sistema (%), como el Monitor de Actividad / Administrador de tareas.
     pub utilization: Option<f32>,
     /// Media de los últimos segundos: los avisos no saltan por un pico suelto.
     pub utilization_avg: Option<f32>,
+    /// Uso del motor 3D (%).
+    pub engine_3d: Option<f32>,
+    /// Uso del motor de codificación de vídeo por hardware (%).
+    pub engine_encode: Option<f32>,
+    /// Uso del motor de decodificación de vídeo por hardware (%).
+    pub engine_decode: Option<f32>,
+    /// VRAM dedicada en uso (MiB).
+    pub vram_used_mb: Option<f32>,
+    /// Presupuesto de VRAM dedicada (MiB).
+    pub vram_budget_mb: Option<f32>,
+    /// Memoria de GPU compartida en uso (MiB).
+    pub shared_mem_used_mb: Option<f32>,
     pub thermal: Thermal,
     pub low_power_mode: bool,
 }
@@ -57,8 +71,16 @@ pub(crate) struct GpuSampler {
     last: Option<Instant>,
     utilization: Option<f32>,
     avg: Option<f32>,
+    engine_3d: Option<f32>,
+    engine_encode: Option<f32>,
+    engine_decode: Option<f32>,
+    vram_used_mb: Option<f32>,
+    vram_budget_mb: Option<f32>,
+    shared_mem_used_mb: Option<f32>,
     thermal: Thermal,
     low_power_mode: bool,
+    #[cfg(target_os = "windows")]
+    monitor: Option<platform::gpu_win::GpuMonitor>,
 }
 
 impl GpuSampler {
@@ -70,7 +92,22 @@ impl GpuSampler {
                 Renderer::Metal { registry_id, .. } => Some(*registry_id),
                 _ => None,
             };
-            self.utilization = device_utilization(registry_id);
+            #[cfg(target_os = "windows")]
+            {
+                let mon = self.monitor.get_or_insert_with(platform::gpu_win::GpuMonitor::new);
+                let tel = mon.sample(registry_id);
+                self.utilization = tel.utilization;
+                self.engine_3d = tel.engine_3d;
+                self.engine_encode = tel.engine_encode;
+                self.engine_decode = tel.engine_decode;
+                self.vram_used_mb = tel.vram_used_mb;
+                self.vram_budget_mb = tel.vram_budget_mb;
+                self.shared_mem_used_mb = tel.shared_mem_used_mb;
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                self.utilization = device_utilization(registry_id);
+            }
             self.avg = match (self.avg, self.utilization) {
                 (Some(avg), Some(u)) => Some(avg + (u - avg) * 0.35),
                 (_, u) => u,
@@ -91,6 +128,12 @@ impl GpuSampler {
             renderer: renderer.clone(),
             utilization: self.utilization,
             utilization_avg: self.avg,
+            engine_3d: self.engine_3d,
+            engine_encode: self.engine_encode,
+            engine_decode: self.engine_decode,
+            vram_used_mb: self.vram_used_mb,
+            vram_budget_mb: self.vram_budget_mb,
+            shared_mem_used_mb: self.shared_mem_used_mb,
             thermal: self.thermal,
             low_power_mode: self.low_power_mode,
         }
@@ -106,7 +149,7 @@ fn device_utilization(registry_id: Option<u64>) -> Option<f32> {
     platform::iokit::accelerator_utilization(registry_id)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn device_utilization(_registry_id: Option<u64>) -> Option<f32> {
     None
 }
@@ -155,17 +198,47 @@ pub fn diagnose(
         out.push(Finding {
             level: Level::Bad,
             title: tr("La composición no tiene GPU", "Compositing has no GPU").into(),
+            why: if cfg!(target_os = "windows") {
+                tr(
+                    "No se pudo inicializar el compositor Direct3D 11: la escena no se compone y el preview, la emisión y la grabación se quedan sin imagen.",
+                    "Could not initialize the Direct3D 11 compositor: the scene is not composited and the preview, stream and recording get no picture.",
+                )
+            } else {
+                tr(
+                    "No se pudo crear el dispositivo Metal del compositor: la escena no se compone y el preview, la emisión y la grabación se quedan sin imagen.",
+                    "Could not create the compositor's Metal device: the scene is not composited and the preview, stream and recording get no picture.",
+                )
+            }
+            .into(),
+            fix: if cfg!(target_os = "windows") {
+                tr(
+                    "Reinicia Phoenix Live o actualiza el controlador de tu GPU.",
+                    "Restart Phoenix Live or update your GPU driver.",
+                )
+            } else {
+                tr(
+                    "Reinicia Phoenix Live y, si sigue igual, el Mac. En una máquina virtual, activa la aceleración gráfica (Metal).",
+                    "Restart Phoenix Live and, if it persists, the Mac. In a virtual machine, turn on graphics acceleration (Metal).",
+                )
+            }
+            .into(),
+            action: None,
+        });
+    } else if cfg!(target_os = "windows") && matches!(gpu.renderer, Renderer::Metal { registry_id: 0, .. }) {
+        out.push(Finding {
+            level: Level::Warn,
+            title: tr("Composición por CPU (respaldo)", "CPU compositing fallback").into(),
             why: tr(
-                "No se pudo crear el dispositivo Metal del compositor: la escena no se compone y el preview, la emisión y la grabación se quedan sin imagen.",
-                "Could not create the compositor's Metal device: the scene is not composited and the preview, stream and recording get no picture.",
+                "La aceleración por GPU (Direct3D 11) está desactivada o no está disponible, así que la escena se compone en la CPU.",
+                "GPU acceleration (Direct3D 11) is disabled or unavailable, so the scene is composited on the CPU.",
             )
             .into(),
             fix: tr(
-                "Reinicia Phoenix Live y, si sigue igual, el Mac. En una máquina virtual, activa la aceleración gráfica (Metal).",
-                "Restart Phoenix Live and, if it persists, the Mac. In a virtual machine, turn on graphics acceleration (Metal).",
+                "Activa la aceleración por GPU en Ajustes → Vídeo para reducir el uso de CPU.",
+                "Turn on GPU acceleration in Settings → Video to reduce CPU usage.",
             )
             .into(),
-            action: None,
+            action: Some(Fix::OpenVideoSettings),
         });
     }
     for e in encoders.iter().filter(|e| e.kind != EncoderKind::H264Software && e.hardware == Some(false)) {
@@ -302,14 +375,14 @@ mod tests {
 
     #[test]
     fn todo_en_gpu_es_verde() {
-        let enc = [EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::H264Hardware, hardware: Some(true), detail: None }];
+        let enc = [EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::H264Hardware, hardware: Some(true), detail: None, name: None }];
         assert!(diagnose(&metal(), &enc, EncoderKind::H264Hardware, 0).is_empty());
         assert_eq!(level(&[]), Level::Ok);
     }
 
     #[test]
     fn codificador_que_cae_a_cpu_es_rojo() {
-        let enc = [EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::HevcHardware, hardware: Some(false), detail: None }];
+        let enc = [EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::HevcHardware, hardware: Some(false), detail: None, name: None }];
         let f = diagnose(&metal(), &enc, EncoderKind::HevcHardware, 0);
         assert_eq!(level(&f), Level::Bad);
         assert!(f[0].title.contains("CPU"));
@@ -320,7 +393,7 @@ mod tests {
         let f = diagnose(&metal(), &[], EncoderKind::H264Software, 0);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].action, Some(Fix::UseHardwareEncoder));
-        let enc = [EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::H264Software, hardware: Some(false), detail: None }];
+        let enc = [EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::H264Software, hardware: Some(false), detail: None, name: None }];
         let f = diagnose(&metal(), &enc, EncoderKind::H264Software, 0);
         assert_eq!(f.len(), 1, "el software elegido no es una caída a CPU");
         assert_eq!(level(&f), Level::Warn);

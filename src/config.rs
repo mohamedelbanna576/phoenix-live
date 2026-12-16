@@ -263,11 +263,29 @@ pub enum EncoderKind {
 }
 
 impl EncoderKind {
-    #[cfg(target_os = "windows")]
-    pub const ALL: [EncoderKind; 2] = [EncoderKind::H264Hardware, EncoderKind::H264Software];
-    #[cfg(not(target_os = "windows"))]
     pub const ALL: [EncoderKind; 3] =
         [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
+
+    /// Whether hardware HEVC (H.265) encoding is actually available on this machine.
+    pub fn hevc_hardware_supported() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            platform::media_win::has_hardware_hevc()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
+        }
+    }
+
+    /// Encoders actually supported on this hardware (never exposes unsupported codecs).
+    pub fn available() -> Vec<EncoderKind> {
+        if Self::hevc_hardware_supported() {
+            Self::ALL.to_vec()
+        } else {
+            vec![EncoderKind::H264Hardware, EncoderKind::H264Software]
+        }
+    }
 
     pub fn label(self) -> &'static str {
         if cfg!(target_os = "macos") {
@@ -411,11 +429,13 @@ pub struct VideoSettings {
     pub fps: u32,
     /// Limita el preview a 30 fps cuando no se emite ni se graba.
     pub eco_preview: bool,
+    /// Aceleración por GPU (Direct3D 11 en Windows; Metal siempre activo en macOS).
+    pub gpu_compositing: bool,
 }
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 30, eco_preview: true }
+        Self { width: 1920, height: 1080, fps: 30, eco_preview: true, gpu_compositing: true }
     }
 }
 
@@ -1883,15 +1903,13 @@ impl Config {
         if self.scenes.is_empty() {
             self.scenes.push(Scene::new(tr("Escena", "Scene")));
         }
-        // Media Foundation currently requests H.264 CBR on Windows, including
-        // for profiles imported from macOS or OBS.
+        // Only keep HEVC on Windows if a hardware HEVC encoder MFT is actually available.
         #[cfg(target_os = "windows")]
-        {
+        if !EncoderKind::hevc_hardware_supported() {
             if self.output.encoder.is_hevc() {
                 self.output.encoder = EncoderKind::H264Hardware;
             }
             self.output.record_codec = RecordCodec::H264;
-            self.output.rate_control = RateControl::Cbr;
         }
         self.video.fps = self.video.fps.clamp(1, 120);
         self.video.width = self.video.width.clamp(160, 7680) & !1;
@@ -2227,14 +2245,21 @@ mod tests {
     fn windows_output_matches_media_foundation() {
         let mut cfg = Config::default();
         assert_eq!(cfg.output.record_codec, RecordCodec::H264);
-        assert!(!EncoderKind::ALL.contains(&EncoderKind::HevcHardware));
+        assert!(cfg.video.gpu_compositing);
+        let hevc_ok = EncoderKind::hevc_hardware_supported();
+        assert_eq!(EncoderKind::available().contains(&EncoderKind::HevcHardware), hevc_ok);
         cfg.output.encoder = EncoderKind::HevcHardware;
         cfg.output.record_codec = RecordCodec::Hevc;
         cfg.output.rate_control = RateControl::Abr;
         cfg.normalize();
-        assert_eq!(cfg.output.encoder, EncoderKind::H264Hardware);
-        assert_eq!(cfg.output.record_codec, RecordCodec::H264);
-        assert_eq!(cfg.output.rate_control, RateControl::Cbr);
+        assert_eq!(cfg.output.rate_control, RateControl::Abr);
+        if hevc_ok {
+            assert_eq!(cfg.output.encoder, EncoderKind::HevcHardware);
+            assert_eq!(cfg.output.record_codec, RecordCodec::Hevc);
+        } else {
+            assert_eq!(cfg.output.encoder, EncoderKind::H264Hardware);
+            assert_eq!(cfg.output.record_codec, RecordCodec::H264);
+        }
         cfg.output.encoder = EncoderKind::H264Software;
         cfg.normalize();
         assert_eq!(cfg.output.encoder, EncoderKind::H264Software);

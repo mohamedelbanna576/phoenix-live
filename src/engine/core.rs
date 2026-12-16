@@ -279,7 +279,12 @@ pub struct Stats {
     pub bitrates: Vec<CanvasBitrate>,
     pub record_bytes: u64,
     pub record_error: Option<String>,
+    /// Uso de CPU de la aplicación normalizado a todos los núcleos lógicos (como el Administrador de tareas).
     pub cpu_percent: f32,
+    /// Uso de CPU relativo a un único núcleo lógico (diagnóstico avanzado).
+    pub cpu_one_core_percent: f32,
+    /// Número de procesadores lógicos detectados.
+    pub logical_cpus: u32,
     pub mem_mb: f32,
     pub gpu: GpuStats,
     /// Codificadores activos (uno por lienzo que emite o graba, más las
@@ -531,6 +536,8 @@ impl Engine {
     pub fn new(config: &Config) -> (Self, async_channel::Receiver<()>) {
         // Antes de abrir ninguna captura: la primera ya sale sin los avisos.
         super::devices::set_hide_notifications(config.hide_notifications);
+        #[cfg(target_os = "windows")]
+        platform::d3d_device::set_gpu_acceleration_override(Some(config.video.gpu_compositing));
         let (preview_tx, preview_rx) = async_channel::bounded(1);
         let vertical = config.vertical.enabled.then_some((config.vertical.width, config.vertical.height));
         let inner = Arc::new(Inner {
@@ -695,7 +702,10 @@ impl Engine {
             next.width = current.width;
             next.height = current.height;
             next.fps = current.fps;
+            next.gpu_compositing = current.gpu_compositing;
         }
+        #[cfg(target_os = "windows")]
+        platform::d3d_device::set_gpu_acceleration_override(Some(next.gpu_compositing));
         let restart_captures = (current.width, current.height, current.fps) != (next.width, next.height, next.fps);
         *current = next.clone();
         drop(current);
@@ -972,10 +982,10 @@ impl Engine {
             self.inner.sync_captures();
         }
         // Las plataformas verticales no aceptan HEVC: el vertical va siempre en H.264.
-        // En Windows el codificador Media Foundation activo es H.264.
+        // En Windows HEVC requiere soporte de codificador por hardware Media Foundation.
         let kind = match canvas {
             Canvas::Vertical if out.encoder.is_hevc() => EncoderKind::H264Hardware,
-            _ if cfg!(target_os = "windows") && out.encoder.is_hevc() => EncoderKind::H264Hardware,
+            _ if out.encoder.is_hevc() && !EncoderKind::hevc_hardware_supported() => EncoderKind::H264Hardware,
             _ => out.encoder,
         };
         let video_kbps = config.stream_bitrate(canvas);
@@ -1058,7 +1068,7 @@ impl Engine {
             }
         }
         let out = &config.output;
-        let kind = if cfg!(target_os = "windows") && out.record_codec.encoder_kind().is_hevc() {
+        let kind = if out.record_codec.encoder_kind().is_hevc() && !EncoderKind::hevc_hardware_supported() {
             EncoderKind::H264Hardware
         } else {
             out.record_codec.encoder_kind()
@@ -1442,6 +1452,7 @@ impl Engine {
                     kind: pipeline.kind,
                     hardware: pipeline.encoder.hardware(),
                     detail: None,
+                    name: pipeline.encoder.name(),
                 });
                 stats.bitrates.push(CanvasBitrate {
                     canvas,
@@ -1475,6 +1486,7 @@ impl Engine {
                     kind: recording.kind,
                     hardware: recording.encoder.hardware(),
                     detail: Some(tr("Grabación", "Recording").into()),
+                    name: recording.encoder.name(),
                 });
                 if let Some(r) = recording.hub.recorder.read().as_ref() {
                     stats.record_bytes = r.bytes.load(Ordering::Relaxed);
@@ -1483,8 +1495,10 @@ impl Engine {
         }
         drop(session);
         stats.record_error = inner.last_record_error.lock().lock().clone();
-        let (cpu, mem) = inner.cpu.lock().sample();
+        let (cpu, cpu_one_core, logical_cpus, mem) = inner.cpu.lock().sample();
         stats.cpu_percent = cpu;
+        stats.cpu_one_core_percent = cpu_one_core;
+        stats.logical_cpus = logical_cpus;
         stats.mem_mb = mem;
         let renderer = inner.renderer.lock().clone();
         stats.gpu = inner.gpu.lock().sample(&renderer);
@@ -1892,6 +1906,16 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         }
         let begin = profile.then(Instant::now);
         let video = inner.video.lock().clone();
+        #[cfg(target_os = "windows")]
+        {
+            let mut gpu_changed = false;
+            for comp in &mut comps {
+                gpu_changed |= comp.set_gpu_enabled(video.gpu_compositing);
+            }
+            if gpu_changed {
+                *inner.renderer.lock() = comps[0].renderer();
+            }
+        }
         let vertical = *inner.vertical.lock();
         let session = inner.render_session.lock().clone();
         let live = session.as_ref().map_or(&[None, None], |s| &s.encoders);
@@ -2288,7 +2312,7 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
     for (codec, expected_kind) in [
         (
             RecordCodec::Hevc,
-            if cfg!(target_os = "windows") { EncoderKind::H264Hardware } else { EncoderKind::HevcHardware },
+            if EncoderKind::hevc_hardware_supported() { EncoderKind::HevcHardware } else { EncoderKind::H264Hardware },
         ),
         (RecordCodec::H264, EncoderKind::H264Hardware),
     ] {
@@ -2324,6 +2348,33 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
         assert!(engine.inner.session.lock().is_none(), "al parar la grabación se suelta la sesión");
         assert!(engine.stats().record_error.is_none());
         assert!(path.metadata().unwrap().len() > 0);
+        if cfg!(target_os = "windows")
+            && expected_kind.is_hevc()
+            && let Ok(probe) = std::process::Command::new("ffprobe")
+                .args([
+                    "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=codec_name,width,height,nb_frames",
+                    "-of", "default=noprint_wrappers=1",
+                    path.to_str().unwrap(),
+                ])
+                .output()
+            && probe.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&probe.stdout);
+            assert!(stdout.contains("codec_name=hevc"), "ffprobe expected hevc, got:\n{stdout}");
+            assert!(stdout.contains("width=1280"), "ffprobe expected 1280, got:\n{stdout}");
+            assert!(stdout.contains("height=720"), "ffprobe expected 720, got:\n{stdout}");
+            let decode = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i", path.to_str().unwrap(), "-f", "null", "-"])
+                .output();
+            if let Ok(dec) = decode {
+                assert!(
+                    dec.status.success() && dec.stderr.is_empty(),
+                    "ffmpeg HEVC decode error: {}",
+                    String::from_utf8_lossy(&dec.stderr)
+                );
+            }
+        }
         engine.shutdown();
     }
 }
@@ -2591,32 +2642,40 @@ mod governor_tests {
     }
 }
 
-/// Uso de CPU (porcentaje de un núcleo) y memoria física del proceso.
+/// Uso de CPU (normalizado a todos los núcleos lógicos + un núcleo) y memoria física del proceso.
 #[derive(Default)]
 struct CpuSampler {
     last: Option<(Instant, f64)>,
-    cpu: f32,
+    cpu_norm: f32,
+    cpu_one_core: f32,
     mem: f32,
 }
 
 impl CpuSampler {
-    fn sample(&mut self) -> (f32, f32) {
+    fn logical_cpus() -> u32 {
+        std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1).max(1)
+    }
+
+    fn sample(&mut self) -> (f32, f32, u32, f32) {
+        let cores = Self::logical_cpus();
         let now = Instant::now();
         if self.last.is_some_and(|(t, _)| now.saturating_duration_since(t) < Duration::from_millis(900)) {
-            return (self.cpu, self.mem);
+            return (self.cpu_norm, self.cpu_one_core, cores, self.mem);
         }
         let total = platform::process::cpu_time_secs();
         if let Some((t, prev)) = self.last {
             let dt = now.saturating_duration_since(t).as_secs_f64();
             if dt > 0.0 {
-                self.cpu = (((total - prev).max(0.0) / dt) * 100.0) as f32;
+                let one_core = (((total - prev).max(0.0) / dt) * 100.0) as f32;
+                self.cpu_one_core = one_core;
+                self.cpu_norm = one_core / cores as f32;
             }
         }
         self.last = Some((now, total));
         if let Some(footprint) = platform::process::phys_footprint() {
             self.mem = footprint as f32 / (1024.0 * 1024.0);
         }
-        (self.cpu, self.mem)
+        (self.cpu_norm, self.cpu_one_core, cores, self.mem)
     }
 }
 

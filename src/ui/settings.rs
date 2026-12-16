@@ -1024,15 +1024,18 @@ impl SettingsView {
                 [
                     row(
                         tr("Codificador", "Encoder"),
-                        Some(if cfg!(target_os = "windows") {
-                            tr("Usa H.264 por hardware para reducir el uso de CPU.", "Use hardware H.264 to reduce CPU usage.")
+                        Some(if EncoderKind::hevc_hardware_supported() {
+                            tr(
+                                "HEVC requiere plataformas con Enhanced RTMP (YouTube). Usa codificación por hardware para mínimo uso de CPU.",
+                                "HEVC requires Enhanced RTMP support (YouTube). Use hardware encoding for lowest CPU usage.",
+                            )
                         } else {
-                            tr("HEVC sólo en plataformas con Enhanced RTMP (YouTube).", "HEVC requires Enhanced RTMP support (YouTube).")
+                            tr("Usa H.264 por hardware para reducir el uso de CPU.", "Use hardware H.264 to reduce CPU usage.")
                         }),
                         choice(
                             "encoder",
                             main,
-                            EncoderKind::ALL.iter().map(|e| (e.label().to_string(), *e)).collect(),
+                            EncoderKind::available().into_iter().map(|e| (e.label().to_string(), e)).collect(),
                             out.encoder,
                             false,
                             |m, v, cx| {
@@ -1050,7 +1053,7 @@ impl SettingsView {
                             main,
                             RateControl::ALL.iter().map(|e| (e.label().to_string(), *e)).collect(),
                             out.rate_control,
-                            cfg!(target_os = "windows"),
+                            false,
                             |m, v, cx| {
                                 m.config.output.rate_control = v;
                                 m.settings_changed(cx);
@@ -1238,19 +1241,39 @@ impl SettingsView {
             ))
             .child(group(tr("Lienzo vertical", "Vertical canvas"), vertical_rows, cx))
             .child(group(
-                tr("Vista previa", "Preview"),
-                [row(
-                    tr("Modo ahorro", "Eco mode"),
-                    Some(tr(
-                        "Limita el preview a 30 fps mientras no emites ni grabas.",
-                        "Limits the preview to 30 fps while you're not streaming or recording.",
-                    )),
-                    Switch::new("eco").checked(video.eco_preview).on_change(on(main, |m, on: &bool, _, cx| {
-                        m.config.video.eco_preview = *on;
-                        m.video_changed(cx);
-                    })),
-                    cx,
-                )],
+                tr("Vista previa y rendimiento", "Preview & performance"),
+                {
+                    let mut rows = vec![row(
+                        tr("Modo ahorro", "Eco mode"),
+                        Some(tr(
+                            "Limita el preview a 30 fps mientras no emites ni grabas.",
+                            "Limits the preview to 30 fps while you're not streaming or recording.",
+                        )),
+                        Switch::new("eco").checked(video.eco_preview).on_change(on(main, |m, on: &bool, _, cx| {
+                            m.config.video.eco_preview = *on;
+                            m.video_changed(cx);
+                        })),
+                        cx,
+                    )];
+                    if cfg!(target_os = "windows") {
+                        rows.push(row(
+                            tr("Aceleración por GPU (Direct3D 11)", "GPU acceleration (Direct3D 11)"),
+                            Some(tr(
+                                "Decodifica, compone y convierte vídeo en la GPU para minimizar el uso de CPU. Desactívalo sólo para diagnóstico o compatibilidad.",
+                                "Decodes, composites, and converts video on the GPU for minimal CPU usage. Disable only for diagnostics or compatibility.",
+                            )),
+                            Switch::new("gpu-compositing")
+                                .checked(video.gpu_compositing)
+                                .disabled(live)
+                                .on_change(on(main, |m, on: &bool, _, cx| {
+                                    m.config.video.gpu_compositing = *on;
+                                    m.video_changed(cx);
+                                })),
+                            cx,
+                        ));
+                    }
+                    rows
+                },
                 cx,
             ))
     }
@@ -1448,16 +1471,20 @@ impl SettingsView {
                         ),
                         row(
                             tr("Códec", "Codec"),
-                            cfg!(target_os = "macos").then_some(tr(
+                            EncoderKind::hevc_hardware_supported().then_some(tr(
                                 "HEVC da mejor nitidez en texto y archivos más ligeros. H.264 ofrece la máxima compatibilidad.",
                                 "HEVC gives sharper text and smaller files. H.264 offers the widest compatibility.",
                             )),
                             choice(
                                 "record-codec",
                                 &main,
-                                RecordCodec::ALL.iter().map(|c| (c.label().to_string(), *c)).collect(),
+                                if EncoderKind::hevc_hardware_supported() {
+                                    RecordCodec::ALL.iter().map(|c| (c.label().to_string(), *c)).collect()
+                                } else {
+                                    vec![(RecordCodec::H264.label().to_string(), RecordCodec::H264)]
+                                },
                                 codec,
-                                cfg!(target_os = "windows") || quality == RecordQuality::SameAsStream,
+                                !EncoderKind::hevc_hardware_supported() || quality == RecordQuality::SameAsStream,
                                 |m, v, cx| {
                                     m.config.output.record_codec = v;
                                     m.settings_changed(cx);
