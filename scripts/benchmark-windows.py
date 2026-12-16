@@ -1,18 +1,18 @@
 r"""
 Reproducible Windows head-to-head benchmark: Phoenix Live vs OBS Studio.
 
-Streams the exact same scene (1080p primary display capture + default microphone +
-PNG logo overlay + text overlay) at 1920x1080 30 fps, H.264 hardware encoder,
+Streams the exact same scene (1080p moving test video + stereo tone +
+96 px PNG logo overlay) at 1920x1080 30 fps, H.264 hardware encoder,
 6000 kbps CBR, AAC 160 kbps 48 kHz stereo to a local FFmpeg RTMP server.
 
 Requirements:
   - Python 3.10+ with `psutil` (`pip install psutil`)
-  - `ffmpeg` on PATH (used only as the local RTMP test server sink)
+  - `ffmpeg` and `ffprobe` on PATH for generation, reception and verification
   - Built Phoenix Live executable (`dist\PhoenixLive.exe` or `target\release\phoenix-live.exe`)
   - OBS Studio installed on Windows
 
 Usage:
-  python scripts/benchmark-windows.py --warmup 10 --duration 60
+  python scripts/benchmark-windows.py --warmup 10 --duration 60 --output results.json
 """
 import argparse
 import ctypes
@@ -23,19 +23,20 @@ import re
 import shutil
 import statistics
 import subprocess
-import sys
 import tempfile
 import threading
 import time
-import uuid
 import winreg
 from pathlib import Path
 
 import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
-OBS_APPDATA = Path(os.path.expandvars(r"%APPDATA%\obs-studio"))
+
 OVERLAY_IMG = ROOT / "resources" / "AppIcon.png"
+FFMPEG = Path(r"C:\ProgramData\chocolatey\lib\ffmpeg\tools\ffmpeg\bin\ffmpeg.exe")
+if not FFMPEG.is_file():
+    FFMPEG = Path("ffmpeg")
 RTMP_PORT = 19355
 RTMP_SERVER = f"rtmp://127.0.0.1:{RTMP_PORT}/live"
 RTMP_KEY = "bench"
@@ -48,7 +49,7 @@ def find_phoenix_exe(explicit: str | None) -> Path:
         if p.exists():
             return p
         raise FileNotFoundError(f"Phoenix Live executable not found: {p}")
-    for cand in [ROOT / "dist" / "PhoenixLive.exe", ROOT / "target" / "release" / "phoenix-live.exe"]:
+    for cand in [ROOT / "target" / "release" / "phoenix-live.exe", ROOT / "dist" / "PhoenixLive.exe"]:
         if cand.exists():
             return cand
     raise FileNotFoundError("Build Phoenix Live first (`cargo build --release` or `./scripts/package-windows.ps1`).")
@@ -77,37 +78,6 @@ def find_obs_exe(explicit: str | None) -> Path:
         if cand.exists():
             return cand
     raise FileNotFoundError("OBS Studio (obs64.exe) not found. Pass --obs-exe <path>.")
-
-
-def primary_display_device() -> str:
-    class DISPLAY_DEVICEW(ctypes.Structure):
-        _fields_ = [
-            ("cb", wt.DWORD),
-            ("DeviceName", wt.WCHAR * 32),
-            ("DeviceString", wt.WCHAR * 128),
-            ("StateFlags", wt.DWORD),
-            ("DeviceID", wt.WCHAR * 128),
-            ("DeviceKey", wt.WCHAR * 128),
-        ]
-
-    user32 = ctypes.windll.user32
-    dd = DISPLAY_DEVICEW()
-    dd.cb = ctypes.sizeof(dd)
-    i = 0
-    while user32.EnumDisplayDevicesW(None, i, ctypes.byref(dd), 0):
-        # DISPLAY_DEVICE_PRIMARY_DEVICE = 0x4
-        if dd.StateFlags & 0x4:
-            return dd.DeviceName
-        i += 1
-    return r"\\.\DISPLAY1"
-
-
-def fnv1a_32(s: str) -> int:
-    h = 2166136261
-    for b in s.encode("utf-8"):
-        h ^= b
-        h = (h * 16777619) & 0xFFFFFFFF
-    return h or 1
 
 
 class GpuEngineMonitor:
@@ -168,7 +138,8 @@ class GpuEngineMonitor:
 
 
 class LocalRtmpSink:
-    def __init__(self, url: str):
+    def __init__(self, url: str, output: Path):
+        self.output = output
         self.url = url
         self.proc = None
         self.packets_started = threading.Event()
@@ -177,10 +148,9 @@ class LocalRtmpSink:
     def start(self):
         self.proc = subprocess.Popen(
             [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "info",
-                "-listen", "1", "-i", self.url,
-                "-c", "copy", "-f", "null", "-",
-                "-progress", "pipe:1",
+                str(FFMPEG), "-y", "-hide_banner", "-loglevel", "info",
+                "-timeout", "55", "-listen", "1", "-i", self.url,
+                "-progress", "pipe:1", "-c", "copy", "-f", "flv", str(self.output),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -212,10 +182,10 @@ class LocalRtmpSink:
     def stop(self):
         if self.proc:
             try:
-                self.proc.terminate()
                 self.proc.wait(timeout=5)
             except Exception:
                 self.proc.kill()
+                self.proc.wait()
 
 
 def find_window_for_pid(pid: int) -> int | None:
@@ -317,8 +287,8 @@ def collect_metrics(root_pid: int, duration: int, sink: LocalRtmpSink) -> dict:
             if (sec + 1) % 10 == 0 or sec == 0 or sec == duration - 1:
                 s = samples[-1]
                 print(
-                    f"  t={sec+1:2d}s | cpu(1c)={s['cpu_one_core_pct']:5.1f}% | rss={s['mem_rss_mb']:6.1f} MB "
-                    f"| priv={s['mem_priv_mb']:6.1f} MB | gpu={s['gpu_ms_s']:5.1f} ms/s | thr={s['threads']} "
+                    f"  t={sec+1:2d}s | cpu(1c)={s['cpu_one_core_pct']:5.1f}% | rss={s['mem_rss_mb']:6.1f} MiB "
+                    f"| priv={s['mem_priv_mb']:6.1f} MiB | gpu={s['gpu_ms_s']:5.1f} ms/s | thr={s['threads']} "
                     f"| frames={sink.latest_stats.get('frame', '?')}",
                     flush=True,
                 )
@@ -343,10 +313,10 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
     print("\n=== Phoenix Live ===", flush=True)
     pdir = workdir / "phoenix_cfg"
     pdir.mkdir(parents=True, exist_ok=True)
-    dev = primary_display_device()
+    clip = workdir.parent / "clip.avi"
 
     cfg = {
-        "video": {"width": 1920, "height": 1080, "fps": 30, "eco_preview": True},
+        "video": {"width": 1920, "height": 1080, "fps": 30, "eco_preview": False},
         "vertical": {"enabled": False, "width": 1080, "height": 1920, "bitrate_kbps": 6000},
         "output": {
             "encoder": "H264Hardware",
@@ -359,7 +329,7 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
             "auto_reconnect": True,
             "dynamic_bitrate": False,
         },
-        "audio": {"mic_enabled": True, "system_enabled": False, "voice_processing": False},
+        "audio": {"mic_enabled": False, "system_enabled": False, "voice_processing": False},
         "destinations": [
             {"id": 101, "platform": "Custom", "name": "Local RTMP", "enabled": True, "server": RTMP_SERVER, "key": RTMP_KEY, "canvas": "Main"}
         ],
@@ -368,9 +338,8 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
                 "id": 201,
                 "name": "Benchmark",
                 "sources": [
-                    {"id": 301, "name": "Primary Display", "kind": {"Display": {"display_id": fnv1a_32(dev), "show_cursor": True, "uuid": dev}}, "visible": True, "locked": False, "x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0, "opacity": 1.0},
+                    {"id": 301, "name": "Motion", "kind": {"Video": {"path": str(clip), "looping": True, "muted": False}}, "visible": True, "locked": False, "x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0, "opacity": 1.0},
                     {"id": 302, "name": "Logo Overlay", "kind": {"Image": {"path": str(OVERLAY_IMG)}}, "visible": True, "locked": False, "x": 36.0, "y": 36.0, "w": 96.0, "h": 96.0, "opacity": 1.0},
-                    {"id": 303, "name": "Label Overlay", "kind": {"Text": {"text": "LIVE 1080p30 BENCHMARK", "size": 36.0, "rgb": 0xFFFFFF}}, "visible": True, "locked": False, "x": 152.0, "y": 58.0, "w": 520.0, "h": 48.0, "opacity": 1.0},
                 ],
             }
         ],
@@ -381,12 +350,15 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
     }
     (pdir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
-    sink = LocalRtmpSink(RTMP_FULL)
+    sink = LocalRtmpSink(RTMP_FULL, workdir / "received.flv")
     sink.start()
     time.sleep(0.7)
+    if sink.proc.poll() is not None:
+        raise RuntimeError("Local RTMP receiver failed to start")
 
     env = os.environ.copy()
     env["PHOENIX_LIVE_CONFIG_DIR"] = str(pdir)
+    env["PHOENIX_LIVE_LOG_DIR"] = str(pdir)
     proc = subprocess.Popen([str(phoenix_exe)], env=env)
     try:
         hwnd = None
@@ -423,15 +395,19 @@ def require_obs_closed():
         raise RuntimeError("Close OBS before benchmarking so its settings can be restored safely.")
 
 
-def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
+def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
     print("\n=== OBS Studio ===", flush=True)
     require_obs_closed()
-    prof_name = f"PhoenixBench{uuid.uuid4().hex[:12]}"
-    prof_dir = OBS_APPDATA / "basic" / "profiles" / prof_name
-    scene_file = OBS_APPDATA / "basic" / "scenes" / f"{prof_name}.json"
-    user_ini = OBS_APPDATA / "user.ini"
-    user_ini_backup = user_ini.read_bytes() if user_ini.exists() else None
-    prof_dir.mkdir(parents=True, exist_ok=False)
+    prof_name = "PhoenixBench"
+    if obs_exe.parents[2] != workdir.parent / "portable":
+        raise ValueError("OBS must run from the isolated benchmark copy")
+    config = obs_exe.parents[2] / "config" / "obs-studio"
+    (config / "basic" / "scenes").mkdir(parents=True, exist_ok=True)
+    prof_dir = config / "basic" / "profiles" / prof_name
+    scene_file = config / "basic" / "scenes" / f"{prof_name}.json"
+    user_ini = config / "user.ini"
+    user_ini.write_text(f"[Basic]\nProfile={prof_name}\nProfileDir={prof_name}\nSceneCollection={prof_name}\nSceneCollectionFile={prof_name}\n\n[BasicWindow]\nPreviewEnabled=true\n", encoding="utf-8")
+    prof_dir.mkdir(parents=True, exist_ok=True)
 
     (prof_dir / "basic.ini").write_text(
         f"[General]\nName={prof_name}\n\n[Output]\nMode=Advanced\n\n[Stream1]\nIgnoreRecommended=true\n\n"
@@ -441,7 +417,7 @@ def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
         encoding="utf-8",
     )
     (prof_dir / "streamEncoder.json").write_text(
-        json.dumps({"rate_control": "CBR", "bitrate": 6000, "keyint_sec": 2, "preset2": "p5", "profile": "high"}),
+        json.dumps({"rate_control": "CBR", "bitrate": 6000, "keyint_sec": 2, "preset2": "p5", "profile": "high", "bf": 0, "lookahead": False}),
         encoding="utf-8",
     )
     (prof_dir / "service.json").write_text(
@@ -454,10 +430,8 @@ def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
         "scene_order": [{"name": "Benchmark"}],
         "name": prof_name,
         "sources": [
-            {"name": "Primary Display", "id": "monitor_capture", "versioned_id": "monitor_capture", "settings": {"capture_cursor": True}, "enabled": True, "mixers": 0},
-            {"name": "Mic/Aux", "id": "wasapi_input_capture", "versioned_id": "wasapi_input_capture", "settings": {"device_id": "default"}, "enabled": True, "mixers": 255},
+            {"name": "Motion", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {"is_local_file": True, "local_file": (workdir.parent / "clip.avi").as_posix(), "looping": True, "hw_decode": False}, "enabled": True, "mixers": 1},
             {"name": "Logo Overlay", "id": "image_source", "versioned_id": "image_source", "settings": {"file": str(OVERLAY_IMG).replace("\\", "/")}, "enabled": True, "mixers": 0},
-            {"name": "Label Overlay", "id": "text_gdiplus_v3", "versioned_id": "text_gdiplus_v3", "settings": {"text": "LIVE 1080p30 BENCHMARK", "font": {"face": "Segoe UI", "size": 36, "style": "Bold", "flags": 1}, "color": 0xFFFFFFFF}, "enabled": True, "mixers": 0},
             {
                 "name": "Benchmark",
                 "id": "scene",
@@ -466,10 +440,8 @@ def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
                     "id_counter": 4,
                     "custom_size": False,
                     "items": [
-                        {"name": "Primary Display", "id": 1, "visible": True, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}},
-                        {"name": "Mic/Aux", "id": 2, "visible": True, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}},
+                        {"name": "Motion", "id": 1, "visible": True, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}},
                         {"name": "Logo Overlay", "id": 3, "visible": True, "pos": {"x": 36.0, "y": 36.0}, "scale": {"x": 0.1875, "y": 0.1875}},
-                        {"name": "Label Overlay", "id": 4, "visible": True, "pos": {"x": 152.0, "y": 58.0}, "scale": {"x": 1.0, "y": 1.0}},
                     ],
                 },
                 "enabled": True,
@@ -478,15 +450,24 @@ def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
     }
     scene_file.write_text(json.dumps(scene_json, indent=2), encoding="utf-8")
 
-    sink = LocalRtmpSink(RTMP_FULL)
+    sink = LocalRtmpSink(RTMP_FULL, workdir / "received.flv")
     sink.start()
     time.sleep(0.7)
+    if sink.proc.poll() is not None:
+        raise RuntimeError("Local RTMP receiver failed to start")
 
     proc = subprocess.Popen(
-        [str(obs_exe), "--profile", prof_name, "--collection", prof_name, "--disable-missing-files-check", "--disable-updater", "--disable-shutdown-check", "--multi", "--startstreaming"],
+        [str(obs_exe), "--portable", "--profile", prof_name, "--collection", prof_name, "--disable-missing-files-check", "--disable-updater", "--disable-shutdown-check", "--multi", "--startstreaming"],
         cwd=str(obs_exe.parent),
     )
     try:
+        for _ in range(60):
+            hwnd = find_window_for_pid(proc.pid)
+            if hwnd:
+                ctypes.windll.user32.SetProcessDPIAware()
+                ctypes.windll.user32.SetWindowPos(hwnd, 0, 80, 40, 1600, 1020, 0x0004)
+                break
+            time.sleep(0.25)
         if not sink.wait_connected(timeout=30.0):
             raise RuntimeError("OBS Studio did not connect to local RTMP server")
         time.sleep(warmup)
@@ -506,45 +487,127 @@ def run_obs(obs_exe: Path, warmup: int, duration: int) -> dict:
                 except Exception:
                     pass
         sink.stop()
-        time.sleep(0.5)
-        shutil.rmtree(prof_dir, ignore_errors=True)
-        for f in (scene_file, scene_file.with_suffix(".json.bak")):
-            f.unlink(missing_ok=True)
-        if user_ini_backup is not None:
-            user_ini.write_bytes(user_ini_backup)
+
+
+def portable_obs(exe, root):
+    base = root / "portable"
+    for name in ("bin", "data", "obs-plugins", "core"):
+        src = exe.parents[2] / name
+        if src.is_dir():
+            shutil.copytree(src, base / name)
+    (base / "portable_mode.txt").touch()
+    return base / "bin" / "64bit" / "obs64.exe"
+
+def verify_output(file: Path, start: int, duration: int) -> dict:
+    """Count packets in equal media-time windows, independent of receiver start delays."""
+    probe = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries",
+        "stream=index,codec_name,width,height,profile,has_b_frames,sample_rate,channels:"
+        "packet=stream_index,pts_time,size,flags", "-of", "json", str(file),
+    ]))
+    streams = {s["codec_name"]: s for s in probe["streams"]}
+    video, audio = streams["h264"], streams["aac"]
+    if (video["width"], video["height"], video["profile"], video["has_b_frames"]) != (1920, 1080, "High", 0):
+        raise RuntimeError(f"Unexpected H.264 stream: {video}")
+    if (audio["sample_rate"], audio["channels"]) != ("48000", 2):
+        raise RuntimeError(f"Unexpected audio: {audio}")
+
+    result = {}
+    for name, stream in [("video", video), ("audio", audio)]:
+        packets = [p for p in probe["packets"] if p["stream_index"] == stream["index"]]
+        if not packets or float(packets[-1]["pts_time"]) < start + duration - 0.05:
+            raise RuntimeError(f"Truncated {name} in {file}")
+        selected = [p for p in packets if start <= float(p["pts_time"]) < start + duration]
+        result[name + "_kbps"] = round(sum(int(p["size"]) for p in selected) * 0.008 / duration, 1)
+        if name == "video":
+            pts = [float(p["pts_time"]) for p in selected]
+            result["video_frames"] = len(pts)
+            result["max_gap_ms"] = round(max(b - a for a, b in zip(pts, pts[1:])) * 1000)
+            keys = [float(p["pts_time"]) for p in selected if "K" in p["flags"]]
+            if len(keys) >= 2:
+                result["median_gop_seconds"] = round(statistics.median(b - a for a, b in zip(keys, keys[1:])), 3)
+
+    check = subprocess.run([
+        str(FFMPEG), "-nostdin", "-hide_banner", "-xerror", "-ss", str(start),
+        "-i", str(file), "-t", str(duration), "-vf", "freezedetect=n=0.001:d=0.5",
+        "-af", "silencedetect=n=-50dB:d=0.5,volumedetect", "-f", "null", "-",
+    ], stderr=subprocess.PIPE, text=True, check=True)
+    level = re.search(r"mean_volume: ([-.0-9]+) dB", check.stderr)
+    if not level or float(level[1]) < -60:
+        raise RuntimeError(f"Missing test tone in {file}")
+    result["silences_500ms"] = check.stderr.count("silence_start:")
+    result["audio_mean_db"] = float(level[1])
+    result["freezes_500ms"] = check.stderr.count("lavfi.freezedetect.freeze_start")
+    return result
+
+def prepare_clip(root: Path, seconds: int):
+    # Use the same H.264 intermediate for every run, then decode to MJPEG/PCM.
+    subprocess.run([
+        str(FFMPEG), "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+        "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
+        "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2",
+        "-b:a", "160k", str(root / "clip.mp4"),
+    ], check=True)
+    subprocess.run([
+        str(FFMPEG), "-nostdin", "-v", "error", "-i", str(root / "clip.mp4"),
+        "-t", str(seconds), "-c:v", "mjpeg", "-q:v", "4", "-c:a", "pcm_s16le",
+        str(root / "clip.avi"),
+    ], check=True)
+
+
+def summarize(root: Path, warmup: int, duration: int) -> dict:
+    runs = []
+    for path in sorted(root.glob("[0-9]*-*/stats.json"), key=lambda p: int(p.parent.name.split("-")[0])):
+        number, app = path.parent.name.split("-")
+        metrics = json.loads(path.read_text())
+        metrics.pop("frames", None)  # FFmpeg progress also includes setup and warm-up.
+        metrics.update(verify_output(path.parent / "received.flv", warmup, duration))
+        runs.append({"run": int(number), "app": app, **metrics})
+    summary = {}
+    for app in ("phoenix", "obs"):
+        group = [run for run in runs if run["app"] == app]
+        if not group:
+            raise ValueError(f"No results for {app}")
+        summary[app] = {k: statistics.median(row[k] for row in group)
+                        for k in group[0] if k not in ("run", "app")}
+    return {"warmup_seconds": warmup, "sample_seconds": duration,
+            "logical_processors": psutil.cpu_count(logical=True), "runs": runs, "median": summary}
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--warmup", type=int, default=10)
-    ap.add_argument("--duration", type=int, default=60)
-    ap.add_argument("--phoenix-exe", default=None)
-    ap.add_argument("--obs-exe", default=None)
-    args = ap.parse_args()
-
-    if args.duration < 1 or args.warmup < 0:
-        ap.error("Duration must be positive and warm-up must be nonnegative.")
-    phoenix_exe = find_phoenix_exe(args.phoenix_exe)
-    obs_exe = find_obs_exe(args.obs_exe)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--warmup", type=int, default=10)
+    parser.add_argument("--duration", type=int, default=60)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--phoenix-exe")
+    parser.add_argument("--obs-exe")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.warmup < 0 or min(args.duration, args.rounds) < 1:
+        parser.error("Duration and rounds must be positive and warm-up must be nonnegative.")
     require_obs_closed()
-
-    with tempfile.TemporaryDirectory(prefix="phoenix-bench-") as tmp:
-        p = run_phoenix(phoenix_exe, Path(tmp), args.warmup, args.duration)
-        time.sleep(3.0)
-        o = run_obs(obs_exe, args.warmup, args.duration)
-
-    print("\n=== HEAD-TO-HEAD SUMMARY ===")
-    for label, key, unit in [
-        ("Memory (RSS)", "mem_rss_mb", "MB"),
-        ("Private memory", "mem_priv_mb", "MB"),
-        ("GPU time", "gpu_ms_s", "ms/s"),
-        ("CPU (one core)", "cpu_one_core_pct", "%"),
-        ("CPU (all threads)", "cpu_time_pct", "%"),
-        ("Threads", "threads", ""),
-    ]:
-        pv, ov = p[key], o[key]
-        diff = ((ov - pv) / ov * 100.0) if ov > 0 else 0.0
-        print(f"  {label:16s}: Phoenix={pv:6.2f} {unit:4s} | OBS={ov:6.2f} {unit:4s} | diff={diff:+5.1f}%")
+    phoenix = find_phoenix_exe(args.phoenix_exe).resolve()
+    installed = find_obs_exe(args.obs_exe).resolve()
+    with tempfile.TemporaryDirectory(prefix="phoenix-bench-") as temp:
+        root = Path(temp).resolve()
+        obs = portable_obs(installed, root)
+        prepare_clip(root, args.warmup + args.duration + 20)
+        pair = [("phoenix", run_phoenix, phoenix), ("obs", run_obs, obs)]
+        number = 0
+        for index in range(args.rounds):
+            for name, run, exe in (pair if index % 2 == 0 else reversed(pair)):
+                number += 1
+                work = root / f"{number}-{name}"
+                work.mkdir()
+                result = run(exe, work, args.warmup, args.duration)
+                (work / "stats.json").write_text(json.dumps(result))
+                time.sleep(4)
+        report = summarize(root, args.warmup, args.duration)
+    print(json.dumps(report["median"], indent=2))
+    if args.output:
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

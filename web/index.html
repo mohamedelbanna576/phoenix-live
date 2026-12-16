@@ -152,11 +152,11 @@
 
     <section class="perf" id="performance" aria-labelledby="perf-title">
       <div class="perf-copy" data-reveal>
-        <h2 id="perf-title" data-i18n="perfTitle">Light by design</h2>
-        <p data-i18n="perfLead">The 0.4.0 comparison used display capture, microphone, logo and text at 1080p30. Logo sizes differed. In 0.4.1, frame conversion took 39.8% less time in a separate AVX2 test. Overall CPU usage has yet to be remeasured.</p>
+        <h2 id="perf-title" data-i18n="perfTitle">Streaming on Windows</h2>
+        <p data-i18n="perfLead">OBS used less CPU time. Phoenix Live used less memory. Both streamed the same moving video, audio and logo at 1080p30 to a local RTMP server.</p>
         <p><a class="bench-link" data-i18n="benchLink" href="https://github.com/mohamedelbanna576/phoenix-live/blob/main/docs/PERFORMANCE.md">How we measured performance ↗</a></p>
         <p class="legend">
-          <span class="key key-ml">Phoenix Live 0.4.0</span>
+          <span class="key key-ml">Phoenix Live 0.4.1</span>
           <span class="key key-obs">OBS Studio 33.0.3</span>
         </p>
       </div>
@@ -164,39 +164,39 @@
         <div class="metric">
           <span class="metric-name" data-i18n="memory">Memory (RSS)</span>
           <div class="bars">
-            <div class="b ml" style="--v: 178; --max: 464"><span>178 MB</span></div>
-            <div class="b obs" style="--v: 464; --max: 464"><span>464 MB</span></div>
+            <div class="b ml" style="--v: 198.9; --max: 374.4"><span>198.9 MiB</span></div>
+            <div class="b obs" style="--v: 374.4; --max: 374.4"><span>374.4 MiB</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="privateMem">Private RAM</span>
           <div class="bars">
-            <div class="b ml" style="--v: 263; --max: 537"><span>263 MB</span></div>
-            <div class="b obs" style="--v: 537; --max: 537"><span>537 MB</span></div>
+            <div class="b ml" style="--v: 270.6; --max: 415.2"><span>270.6 MiB</span></div>
+            <div class="b obs" style="--v: 415.2; --max: 415.2"><span>415.2 MiB</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="gpu">GPU time</span>
           <div class="bars">
-            <div class="b ml" style="--v: 208; --max: 345"><span>208 ms/s</span></div>
-            <div class="b obs" style="--v: 345; --max: 345"><span>345 ms/s</span></div>
+            <div class="b ml" style="--v: 315.9; --max: 355.3"><span>315.9 ms/s</span></div>
+            <div class="b obs" style="--v: 355.3; --max: 355.3"><span>355.3 ms/s</span></div>
           </div>
         </div>
         <div class="metric">
-          <span class="metric-name" data-i18n="appSize">App size</span>
+          <span class="metric-name" data-i18n="cpuCore">CPU (1 core)</span>
           <div class="bars">
-            <div class="b ml" style="--v: 32; --max: 615"><span>32 MB</span></div>
-            <div class="b obs" style="--v: 615; --max: 615"><span>615 MB</span></div>
+            <div class="b ml" style="--v: 58.5; --max: 58.5"><span>58.5%</span></div>
+            <div class="b obs" style="--v: 25.6; --max: 58.5"><span>25.6%</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="cpu">CPU time¹</span>
           <div class="bars">
-            <div class="b ml" style="--v: 360; --max: 360"><span>360 ms/s</span></div>
-            <div class="b obs" style="--v: 130; --max: 360"><span>130 ms/s</span></div>
+            <div class="b ml" style="--v: 2.92; --max: 2.92"><span>2.92%</span></div>
+            <div class="b obs" style="--v: 1.28; --max: 2.92"><span>1.28%</span></div>
           </div>
         </div>
-        <p class="method" data-i18n="method">¹ On 20 logical processors, 360 and 130 ms per second equal 1.80% and 0.65% of available CPU time. Measured on Windows 11 (Core i7-13700H, RTX 4060 Laptop GPU), H.264 NVENC 1080p30 at 6000 kbps CBR to a local RTMP server, 60-second average (2,129 frames each).</p>
+        <p class="method" data-i18n="method">¹ Share of total CPU time across 20 logical processors. Median of three 60-second runs per app after 10 seconds of warm-up. Windows 11 · i7-13700H · RTX 4060 Laptop · NVENC H.264 at 6000 kbps CBR.</p>
       </div>
     </section>
   </main>

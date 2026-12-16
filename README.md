@@ -59,9 +59,20 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 </details>
 
-## Performance
+## Performance on Windows
 
-On Windows, 0.4.1 accelerates BGRA to NV12 conversion on AVX2 processors. Resizing the preview also keeps the program frame available for reuse. [Performance notes and reproduction steps](docs/PERFORMANCE.md) explain the original OBS comparison and how the CPU percentages work.
+**OBS used 56.2% less CPU time. Phoenix Live used 46.9% less resident memory.** Both streamed the same moving video and logo over local RTMP at 1080p30 with NVIDIA H.264. These are medians of three 60-second runs per app on one Windows laptop.
+
+| Metric | Phoenix Live 0.4.1 | OBS Studio 33.0.3 |
+| --- | ---: | ---: |
+| CPU time across 20 logical processors | 2.92% | 1.28% |
+| CPU relative to one logical processor | 58.5% | 25.6% |
+| Resident memory | 198.9 MiB | 374.4 MiB |
+| Private memory | 270.6 MiB | 415.2 MiB |
+| GPU engine time | 315.9 ms/s | 355.3 ms/s |
+| Received video frames in 60 seconds | 1800 | 1800 |
+
+[Method, limitations and per-run results](docs/PERFORMANCE.md) · [Raw measurements](docs/benchmark-windows.json)
 
 ## Build from source
 
