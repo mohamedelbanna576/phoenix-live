@@ -917,6 +917,8 @@ pub enum SourceKind {
         uuid: Option<String>,
     },
     Window { window_id: u32, title: String },
+    /// Bind to one game window across launches without persisting a reusable HWND.
+    Game { executable: String, title: String, #[serde(default)] show_cursor: bool },
     Camera { device_id: String },
     Image { path: String },
     /// Archivo de vídeo; su audio entra en la mezcla salvo que esté silenciado.
@@ -1432,6 +1434,7 @@ impl SourceKind {
             self,
             SourceKind::Display { .. }
                 | SourceKind::Window { .. }
+                | SourceKind::Game { .. }
                 | SourceKind::Camera { .. }
                 | SourceKind::Image { .. }
                 | SourceKind::Video { .. }
@@ -1447,6 +1450,7 @@ impl SourceKind {
     pub fn type_label(&self) -> &'static str {
         match self {
             SourceKind::Display { .. } => tr("Pantalla", "Screen"),
+            SourceKind::Game { .. } => tr("Captura de juego", "Game capture"),
             SourceKind::Window { .. } => tr("Ventana", "Window"),
             SourceKind::Camera { .. } => tr("Cámara", "Camera"),
             SourceKind::Image { .. } => tr("Imagen", "Image"),

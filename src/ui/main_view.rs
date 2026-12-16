@@ -3231,7 +3231,7 @@ fn relayout_countdown(source: &mut Source, before: &Countdown, after: &Countdown
 fn source_icon(kind: &SourceKind) -> Icon {
     match kind {
         SourceKind::Display { .. } => AppIcon::Monitor.icon(),
-        SourceKind::Window { .. } => AppIcon::Window.icon(),
+        SourceKind::Window { .. } | SourceKind::Game { .. } => AppIcon::Window.icon(),
         SourceKind::Camera { .. } => AppIcon::Camera.icon(),
         SourceKind::Image { .. } => AppIcon::Image.icon(),
         SourceKind::Video { .. } => AppIcon::Film.icon(),
@@ -3324,6 +3324,9 @@ impl Dock {
                 };
                 menu.item(item(tr("Captura de pantalla", "Screen capture"), AppIcon::Monitor.icon(), dialogs::NewSource::Display))
                     .item(item(tr("Captura de ventana", "Window capture"), AppIcon::Window.icon(), dialogs::NewSource::Window))
+                    .when(cfg!(target_os = "windows"), |menu| {
+                        menu.item(item(tr("Captura de juego (ventana)", "Game capture (windowed)"), AppIcon::Monitor.icon(), dialogs::NewSource::Game))
+                    })
                     .item(item(tr("Cámara", "Camera"), AppIcon::Camera.icon(), dialogs::NewSource::Camera))
                     .separator()
                     .item(item(tr("Imagen", "Image"), AppIcon::Image.icon(), dialogs::NewSource::Image))
@@ -3334,9 +3337,7 @@ impl Dock {
                     .item(item("Chat", AppIcon::MessagesSquare.icon(), dialogs::NewSource::ChatFeed))
                     .item(item(tr("Chat individual", "Chat message"), AppIcon::MessageSquare.icon(), dialogs::NewSource::Chat))
                     .item(item(tr("Alertas de Twitch", "Twitch alerts"), super::twitch_glyph(), dialogs::NewSource::TwitchAlerts))
-                    .when(cfg!(target_os = "macos"), |menu| {
-                        menu.item(item(tr("Navegador (web)", "Browser (web)"), lucide("globe"), dialogs::NewSource::Browser))
-                    })
+                    .item(item(tr("Navegador (web)", "Browser (web)"), lucide("globe"), dialogs::NewSource::Browser))
             },
         );
         let actions = h_flex()

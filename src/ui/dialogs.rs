@@ -31,6 +31,7 @@ use std::time::Duration;
 pub enum NewSource {
     Display,
     Window,
+    Game,
     Camera,
     Image,
     Video,
@@ -145,7 +146,7 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
             })
             .detach();
         }
-        NewSource::Display | NewSource::Window | NewSource::Camera => {
+        NewSource::Display | NewSource::Window | NewSource::Game | NewSource::Camera => {
             if kind != NewSource::Camera && !devices::screen_permission() {
                 devices::request_screen_permission();
                 window.push_notification(
@@ -260,6 +261,23 @@ fn pick_device(m: &mut MainView, kind: NewSource, found: Devices, window: &mut W
                     kind: SourceKind::Display { display_id: d.id, show_cursor: true, uuid: d.uuid },
                 })
                 .collect(),
+        ),
+        #[cfg(target_os = "windows")]
+        NewSource::Game => (
+            tr("Juego en ventana o sin bordes", "Windowed or borderless game"),
+            tr("Abre el juego en una ventana e inténtalo de nuevo.", "Open the game in a window and try again."),
+            found.shareable.windows.iter()
+                .filter(|w| !w.executable.is_empty() && !w.title.is_empty())
+                .filter(|w| found.shareable.windows.iter()
+                    .filter(|other| w.executable == other.executable && w.title == other.title).count() == 1)
+                .map(|w| Choice {
+                    title: w.title.clone(),
+                    detail: format!("{} · {}×{} · WGC", w.app, w.width, w.height),
+                    name: format!("{} — {}", w.app, w.title),
+                    kind: SourceKind::Game {
+                        executable: w.executable.clone(), title: w.title.clone(), show_cursor: true,
+                    },
+                }).collect(),
         ),
         NewSource::Window => (
             tr("Captura de ventana", "Window capture"),
@@ -1304,16 +1322,6 @@ impl SourceEditor {
     }
 
     fn browser_rows(&self, browser: &BrowserSource, cx: &Context<Self>) -> Vec<Div> {
-        if cfg!(target_os = "windows") {
-            return vec![row(
-                tr("Navegador", "Browser"),
-                div().text_sm().child(tr(
-                    "Esta fuente sólo se muestra en macOS. En Windows, captura la ventana del navegador.",
-                    "This source only displays on macOS. On Windows, capture the browser window instead.",
-                )),
-                cx,
-            )];
-        }
         let Some(fields) = &self.browser else { return Vec::new() };
         let app: &App = cx;
         let muted = app.theme().muted_foreground;
@@ -1342,6 +1350,10 @@ impl SourceEditor {
             },
         ));
         vec![
+            #[cfg(target_os = "windows")]
+            row("WebView2", div().text_sm().text_color(muted).child(tr(
+                "Página web o HTML local. Audio silenciado.", "Web page or local HTML file. Audio muted."
+            )), app),
             row("URL", h_flex().gap_2().child(div().flex_1().child(Input::new(&fields.url))).child(reload), app),
             row(
                 tr("Página", "Page"),
@@ -1623,7 +1635,7 @@ impl SourceEditor {
         let id = self.source_id;
         self.main
             .update(cx, |m, cx| {
-                if let Some(SourceKind::Display { show_cursor, .. }) = m.source_mut(id).map(|s| &mut s.kind) {
+                if let Some(SourceKind::Display { show_cursor, .. } | SourceKind::Game { show_cursor, .. }) = m.source_mut(id).map(|s| &mut s.kind) {
                     *show_cursor = on;
                     m.scene_changed(cx);
                 }
@@ -2090,6 +2102,14 @@ impl Render for SourceEditor {
         };
         let effect_rows = current.as_ref().map(|s| self.effect_rows(&s.kind, &s.effects, cx)).unwrap_or_default();
         let device_row = match kind {
+            #[cfg(target_os = "windows")]
+            Some(SourceKind::Game { show_cursor, .. }) => Some(row(
+                tr("Captura de juego", "Game capture"),
+                Switch::new("game-cursor").small().label(tr("Mostrar cursor", "Show cursor"))
+                    .checked(*show_cursor)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| this.set_cursor(*on, cx))),
+                cx,
+            )),
             Some(SourceKind::Camera { device_id }) => Some(self.camera_row(device_id, cx)),
             Some(SourceKind::Display { display_id, show_cursor, uuid }) => {
                 Some(self.screen_row(*display_id, uuid.as_deref(), *show_cursor, cx))

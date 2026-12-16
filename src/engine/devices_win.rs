@@ -30,6 +30,7 @@ pub struct WindowInfo {
     pub id: u32,
     pub title: String,
     pub app: String,
+    pub executable: String,
     pub width: u32,
     pub height: u32,
 }
@@ -53,7 +54,7 @@ pub fn list_shareable() -> ShareableContent {
         .collect();
     let windows = platform::cg::enumerate_windows()
         .into_iter()
-        .map(|w| WindowInfo { id: w.id, title: w.title, app: w.app, width: w.width, height: w.height })
+        .map(|w| WindowInfo { id: w.id, title: w.title, app: w.app, executable: w.executable, width: w.width, height: w.height })
         .collect();
     ShareableContent { displays, windows }
 }
@@ -94,7 +95,17 @@ pub fn set_hide_notifications(_on: bool) {}
 pub enum ScreenTarget {
     Display { display: DisplayRef, cursor: bool },
     Window(u32),
+    Game { executable: String, title: String, cursor: bool },
     SystemAudio,
+}
+
+/// A matching title alone is insufficient. Never guess between two windows
+/// from the same executable and never fall back to capturing a monitor.
+fn game_window(windows: &[platform::cg::WindowDesc], executable: &str, title: &str) -> Option<(u32, u32)> {
+    if executable.is_empty() || title.is_empty() { return None; }
+    let mut candidates = windows.iter().filter(|w| w.executable == executable && w.title == title);
+    let first = candidates.next()?;
+    (first.pid != 0 && candidates.next().is_none()).then_some((first.id, first.pid))
 }
 
 fn push_audio(input: &AudioInput, samples: &[f32], channels: u32, rate: u32) {
@@ -165,6 +176,30 @@ impl ScreenCapture {
             .name("phoenix-live-capture".into())
             .spawn(move || {
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
+                if let ScreenTarget::Game { executable, title, cursor } = &target {
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Some((id, pid)) = game_window(&platform::cg::enumerate_windows(), executable, title)
+                            && platform::cg::window_pid(id) == pid
+                        {
+                            let sink = slot.clone();
+                            let result = platform::wgc::run_with_cursor(
+                                id, *cursor, &stop, fps_live.clone(), active.clone(), move |frame| {
+                                    if platform::cg::window_pid(id) == pid { sink.publish(frame); }
+                                },
+                            );
+                            slot.clear_live_frame();
+                            if let Err(err) = result {
+                                log::warn!("Game capture could not start: {err}");
+                            }
+                        }
+                        // Retry after a game restart. Keep shutdown responsive.
+                        for _ in 0..40 {
+                            if stop.load(Ordering::Relaxed) { return; }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                    return;
+                }
                 if let ScreenTarget::Window(hwnd) = &target
                     && platform::d3d_device::wgc_capture_enabled()
                 {
@@ -215,7 +250,7 @@ impl ScreenCapture {
                                 slot.publish(frame);
                             }
                         }
-                        ScreenTarget::SystemAudio => break,
+                        ScreenTarget::SystemAudio | ScreenTarget::Game { .. } => break,
                     }
 
                     let wait = if consuming { interval } else { idle_interval };
@@ -340,4 +375,82 @@ impl Drop for AvCapture {
             let _ = handle.join();
         }
     }
+}
+
+#[test]
+fn game_capture_reconnects_only_to_a_unique_matching_window() {
+    let window = |id, path: &str, title: &str| platform::cg::WindowDesc {
+        id, pid: id + 100, title: title.into(), app: "Game".into(),
+        executable: path.into(), width: 640, height: 360,
+    };
+    let game = "C:/Games/Game.exe";
+    let mut list = vec![window(1, "D:/Other/Game.exe", "Play"), window(2, game, "Launcher")];
+    assert_eq!(game_window(&list, game, "Play"), None);
+    list.push(window(3, game, "Play"));
+    assert_eq!(game_window(&list, game, "Play"), Some((3, 103)));
+    list.push(window(4, game, "Play"));
+    assert_eq!(game_window(&list, game, "Play"), None);
+    list.remove(2);
+    assert_eq!(game_window(&list, game, "Play"), Some((4, 104)));
+    assert_eq!(game_window(&list, "", "Play"), None);
+}
+
+#[test]
+#[ignore = "requires Python with Tk and an interactive Windows desktop"]
+fn game_source_rebinds_after_process_restart() {
+    struct Fixture(std::process::Child);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let title = format!("Phoenix fixture {}", std::process::id());
+    let launch = |color: &str| {
+        let child = std::process::Command::new("python").args(["-c", r#"
+import sys, tkinter as tk
+root = tk.Tk()
+root.title(sys.argv[1])
+root.geometry("360x200+40+40")
+root.configure(background=sys.argv[2])
+root.after(20000, root.destroy)
+root.mainloop()
+"#, &title, color]).spawn().unwrap();
+        Fixture(child)
+    };
+    let first = launch("#ff0000");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let executable = loop {
+        if let Some(window) = platform::cg::enumerate_windows().into_iter()
+            .find(|w| w.pid == first.0.id() && w.title == title)
+        {
+            break window.executable;
+        }
+        assert!(Instant::now() < deadline, "fixture did not open");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let slot = Arc::new(FrameSlot::default());
+    let capture = ScreenCapture::start(
+        ScreenTarget::Game { executable, title: title.clone(), cursor: false },
+        Some(slot.clone()), None, &VideoSettings::default(), None,
+    );
+    let expect = |color: Option<[u8; 3]>| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let actual = slot.get().map(|frame| {
+                let i = frame.height() / 2 * frame.stride() + frame.width() / 2 * 4;
+                let data = frame.bgra();
+                [data[i], data[i + 1], data[i + 2]]
+            });
+            if actual == color { return; }
+            assert!(Instant::now() < deadline, "expected {color:?}, got {actual:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    expect(Some([0, 0, 255]));
+    drop(first);
+    expect(None);
+    let _second = launch("#00ff00");
+    expect(Some([0, 255, 0]));
+    drop(capture);
 }

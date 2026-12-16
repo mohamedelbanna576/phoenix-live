@@ -55,6 +55,7 @@ pub struct WindowDesc {
     pub title: String,
     pub app: String,
     pub pid: u32,
+    pub executable: String,
     pub width: u32,
     pub height: u32,
 }
@@ -155,7 +156,15 @@ pub fn enumerate_windows() -> Vec<WindowDesc> {
     out
 }
 
-fn process_exe_name(pid: u32) -> String {
+/// Recheck ownership before binding a WGC session and before publishing its frames.
+pub fn window_pid(id: u32) -> u32 {
+    let mut pid = 0;
+    // SAFETY: the OS validates the handle and writes to the local PID.
+    unsafe { GetWindowThreadProcessId(HWND(id as usize as *mut _), Some(&mut pid)); }
+    pid
+}
+
+fn process_image_path(pid: u32) -> String {
     // SAFETY: Opens a handle with limited query rights, reads image path, and closes the handle.
     unsafe {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
@@ -168,12 +177,7 @@ fn process_exe_name(pid: u32) -> String {
         if !ok {
             return String::new();
         }
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        std::path::Path::new(&path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string()
+        String::from_utf16(&buf[..len as usize]).unwrap_or_default()
     }
 }
 
@@ -231,9 +235,11 @@ unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if pid == std::process::id() {
             return BOOL(1);
         }
-        let app = process_exe_name(pid);
+        let executable = process_image_path(pid);
+        let app = std::path::Path::new(&executable).file_stem()
+            .and_then(|s| s.to_str()).unwrap_or("").to_owned();
         let app = if app.is_empty() { title.clone() } else { app };
-        out.push(WindowDesc { id: hwnd.0 as usize as u32, title, app, pid, width: w, height: h });
+        out.push(WindowDesc { id: hwnd.0 as usize as u32, title, app, pid, executable, width: w, height: h });
     }
     BOOL(1)
 }

@@ -61,7 +61,9 @@ Turn it on in **Settings → Video** (1080×1920, 720×1280 or 4:5). It has its 
 
 - **Effects** for any source with an image: rounded or circular mask, border, shadow and **background removal** for cameras on macOS (no green screen).
 - **Scenes** switch with a cut, fade or fade through black, from 150 ms to 1.5 s.
-- **Browser source (macOS)** supports any `http(s)` URL or local HTML file, with a transparent background and custom CSS, at 10–60 fps. It only runs while visible in some scene. Page audio is not captured. On Windows, use **Window capture** with a browser window.
+- **Browser source** accepts HTTP(S) pages and local HTML files. Set width, height, target frame rate and custom CSS. Page audio stays muted. Windows development builds use the WebView2 Runtime and isolated temporary profiles. Use trusted overlays only. Browser URLs may contain tokens, so keep your configuration private.
+- **Game capture (windowed)** on Windows uses Windows Graphics Capture. Open a windowed or borderless game, select it from the source picker and choose whether to include the cursor. The picker omits ambiguous matches. After restart, the executable path and window title must both match. If the game changes title between launches, select it again. Exclusive fullscreen and protected surfaces are unverified.
+
 - **Screen captures leave out macOS notifications** (banners and Notification Center), so a private message never shows up on stream or in a recording. You still see them. Turn it off in Settings → General.
 
 ## Recording

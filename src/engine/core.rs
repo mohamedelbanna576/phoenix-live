@@ -391,7 +391,7 @@ fn shown(source: &Source, vertical: bool) -> bool {
 fn standby_captures(scenes: &[Scene], vertical: bool) -> Vec<CaptureKey> {
     let mut keys = Vec::new();
     for source in scenes.iter().flat_map(|s| &s.sources).filter(|s| shown(s, vertical)) {
-        let warm = matches!(source.kind, SourceKind::Display { .. } | SourceKind::Window { .. } | SourceKind::Camera { .. });
+        let warm = matches!(source.kind, SourceKind::Display { .. } | SourceKind::Window { .. } | SourceKind::Game { .. } | SourceKind::Camera { .. });
         if let Some(key) = CaptureKey::for_source(&source.kind).filter(|k| warm && !keys.contains(k)) {
             keys.push(key);
         }
@@ -1920,7 +1920,12 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         let started = session.as_ref().map(|s| s.started);
         let any_live = live.iter().any(Option::is_some);
         let keep_display = any_live
-            && last_slots.iter().any(|(key, _)| matches!(key, CaptureKey::Display { .. } | CaptureKey::Window(_)));
+            && last_slots.iter().any(|(key, _)| match key {
+                CaptureKey::Display { .. } | CaptureKey::Window(_) => true,
+                #[cfg(target_os = "windows")]
+                CaptureKey::Game { .. } => true,
+                _ => false,
+            });
         if any_live != live_activity.is_some()
             || live_activity.as_ref().is_some_and(|a: &LiveActivity| a.keeps_display != keep_display)
         {

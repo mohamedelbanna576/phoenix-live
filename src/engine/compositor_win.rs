@@ -486,6 +486,7 @@ impl Compositor {
                 }
                 SourceKind::Display { .. }
                 | SourceKind::Window { .. }
+                | SourceKind::Game { .. }
                 | SourceKind::Camera { .. }
                 | SourceKind::Video { .. }
                 | SourceKind::Browser(_) => {

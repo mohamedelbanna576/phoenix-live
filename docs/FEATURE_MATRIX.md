@@ -33,13 +33,13 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | Display capture (DXGI Desktop Duplication / SCK) | Implemented and verified | Implemented and verified | Windows reads back to CPU staging texture and clones full desktop buffer when cursor enabled. |
 | Display capture (Windows Graphics Capture) | Missing | N/A | Planned alongside DXGI DD with auto-selection. |
 | Window capture (WGC / PrintWindow) | Partially implemented | Implemented and verified | WGC is enabled by default with PrintWindow fallback at startup. Real game compatibility needs testing. |
-| Game capture source | Missing | Missing | Planned using supported WGC / DXGI paths in Phase 2. |
+| Game capture source | Experimental | Missing | Windowed WGC with cursor selection, unique executable and title matching, and restart recovery. Tested with a synthetic application. |
 | Camera / video capture devices | Partially implemented | Implemented and verified | Media Foundation RGB32 reader works; resolution/FPS/format/properties/mirroring controls missing. |
 | Local video playback (MP4, MOV, AVI, MKV) | Partially implemented | Implemented and verified | MP4/AVI stream-selection fixed; UI picker restricts extensions to MP4/MOV/M4V; lacks DXVA hw decode, seek/pause/speed/playlists. |
 | Image sources (PNG, JPG, GIF, WebP, BMP) | Implemented and verified | Implemented and verified | Animated GIF/WebP playback & image slideshow missing. |
 | Text & Countdown sources | Implemented and verified | Implemented and verified | Text from file, outlines, drop shadow, scroll planned. |
 | Color / Gradient sources | Partially implemented (Solid color) | Partially implemented (Solid color) | Gradients missing. |
-| Browser source (HTML/CSS/JS overlays) | Missing (stub on Windows) | Platform-specific (`WKWebView`) | `browser_win.rs` is a safe no-op; WebView2 implementation planned in Phase 3. |
+| Browser source (HTML/CSS/JS overlays) | Experimental (WebView2) | Platform-specific (WKWebView) | Windows supports visual overlays and custom CSS. Browser audio and interaction remain open. |
 | Chat / Chat Highlight / Twitch Alerts overlays | Implemented and verified | Implemented and verified | Native overlays for Twitch & YouTube. |
 | Nested scenes & source groups | Missing | Missing | Planned in Phase 10. |
 | Virtual camera output | Missing | Missing | Planned in Phase 2 / Phase 10. |

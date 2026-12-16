@@ -15,3 +15,5 @@ pub mod process;
 pub mod window;
 mod video_gpu;
 pub mod wgc;
+
+pub mod web_overlay;
