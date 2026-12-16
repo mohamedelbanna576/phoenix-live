@@ -271,3 +271,19 @@ fn convert_rows(s0: &[u8], s1: &[u8], y0: &mut [u8], y1: &mut [u8], uv: &mut [u8
         duv[1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128) as u8;
     }
 }
+
+#[test]
+fn opaque_layers_validate_bounds_and_preserve_paint_order() {
+    let base = PixelBuffer::solid(4, 4, 0x112233).unwrap();
+    let red = PixelBuffer::solid(2, 2, 0xff0000).unwrap();
+    let blue = PixelBuffer::solid(1, 1, 0xff).unwrap();
+    let frame = PixelBuffer::opaque_layers(vec![
+        (base.clone(), 0, 0), (red.clone(), 2, 2), (blue, 3, 3),
+    ]).unwrap();
+    assert_eq!(&frame.bgra()[..4], &[0x33, 0x22, 0x11, 255]);
+    assert_eq!(&frame.bgra()[40..44], &[0, 0, 255, 255]);
+    assert_eq!(&frame.bgra()[60..64], &[255, 0, 0, 255]);
+    assert!(PixelBuffer::opaque_layers(vec![(base.clone(), 0, 0), (red, 3, 2)]).is_none());
+    let alpha = PixelBuffer::new_bgra(1, 1, vec![0; 4]).unwrap();
+    assert!(PixelBuffer::opaque_layers(vec![(base, 0, 0), (alpha, 0, 0)]).is_none());
+}

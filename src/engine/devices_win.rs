@@ -165,6 +165,15 @@ impl ScreenCapture {
             .name("phoenix-live-capture".into())
             .spawn(move || {
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
+                if let ScreenTarget::Window(hwnd) = &target
+                    && std::env::var("PHOENIX_LIVE_WGC").as_deref() == Ok("1")
+                {
+                    let sink = slot.clone();
+                    match platform::wgc::run(*hwnd, &stop, fps_live.clone(), active.clone(), move |frame| sink.publish(frame)) {
+                        Ok(()) => return,
+                        Err(error) => log::warn!("Windows Graphics Capture unavailable, using PrintWindow: {error}"),
+                    }
+                }
                 // Stack-owned capturer ensures D3D11/DXGI COM interfaces drop BEFORE thread exit
                 // (never in a thread_local! destructor under the Windows Loader Lock).
                 let mut capturer = platform::cg::DisplayCapturer::new();

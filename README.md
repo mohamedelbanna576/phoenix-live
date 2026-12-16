@@ -59,6 +59,10 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 </details>
 
+### Windows development preview
+
+[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. Both paths are opt-in. The published v0.4.1 packages and benchmark below predate these changes.
+
 ## Performance on Windows
 
 **OBS used 56.2% less CPU time. Phoenix Live used 46.9% less resident memory.** Both streamed the same moving video and logo over local RTMP at 1080p30 with NVIDIA H.264. These are medians of three 60-second runs per app on one Windows laptop.
