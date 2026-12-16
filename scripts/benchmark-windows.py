@@ -17,7 +17,9 @@ Usage:
 import argparse
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
+import runpy
 import os
 import re
 import shutil
@@ -576,6 +578,14 @@ def summarize(root: Path, warmup: int, duration: int) -> dict:
             "logical_processors": psutil.cpu_count(logical=True), "runs": runs, "median": summary}
 
 
+def digest(path: Path) -> str:
+    value = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--warmup", type=int, default=10)
@@ -584,7 +594,11 @@ def main():
     parser.add_argument("--phoenix-exe")
     parser.add_argument("--obs-exe")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--quality", action="store_true",
+                        help="Compare six sampled frames per stream after the default 3 x 60s benchmark")
     args = parser.parse_args()
+    if args.quality and ((args.rounds, args.warmup, args.duration) != (3, 10, 60) or not args.output):
+        parser.error("--quality requires --output and default rounds, warm-up and duration.")
     if args.warmup < 0 or min(args.duration, args.rounds) < 1:
         parser.error("Duration and rounds must be positive and warm-up must be nonnegative.")
     require_obs_closed()
@@ -605,6 +619,12 @@ def main():
                 (work / "stats.json").write_text(json.dumps(result))
                 time.sleep(4)
         report = summarize(root, args.warmup, args.duration)
+        report["sha256"] = {file.name: digest(file) for file in (phoenix, obs, root / "clip.avi", OVERLAY_IMG)}
+        if args.quality:
+            # Preserve the performance results even if optional frame alignment fails.
+            args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            compare = runpy.run_path(str(ROOT / "scripts" / "compare-frames.py"))["compare"]
+            report["quality_samples"] = compare(root)
     print(json.dumps(report["median"], indent=2))
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

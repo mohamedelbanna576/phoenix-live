@@ -5,14 +5,14 @@
   "pull_request": 1,
   "baseline_commit": "5a8dadfe10bf5a6bf3ab0a22bb524eb5504e3368",
   "last_updated": "2026-12-16",
-  "current_phase": "phase_1_gpu_acceleration",
+  "current_phase": "windows_studio_in_progress",
   "completed_phases": [
     "phase_0_audit"
   ],
   "ci_status": {
-    "commit": "38a87ba",
+    "commit": "c883251",
     "conclusion": "success",
-    "scope": "preceding revision"
+    "scope": "tested application code, Windows x64 and macOS Apple Silicon builds plus version and web checks"
   },
   "baseline_tests": {
     "workspace_passed": 245,
@@ -30,13 +30,18 @@
     "obs_gpu_ms_s": 355.3
   },
   "windows_verification": {
-    "commit": "234bc77",
-    "application_passed": 250,
-    "platform_passed": 10,
+    "commit": "c883251",
+    "application_passed": 257,
+    "platform_passed": 12,
     "failed": 0,
     "excluded": [
       "Twitch network tests (2)"
     ],
-    "benchmark_pending": true
+    "benchmark_pending": false,
+    "benchmark_commits": [
+      "1750b33",
+      "10047ef",
+      "c883251"
+    ]
   }
 }

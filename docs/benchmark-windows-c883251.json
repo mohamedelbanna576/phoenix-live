@@ -1,0 +1,496 @@
+{
+  "warmup_seconds": 10,
+  "sample_seconds": 60,
+  "logical_processors": 20,
+  "runs": [
+    {
+      "run": 1,
+      "app": "phoenix",
+      "cpu_one_core_pct": 21.5,
+      "cpu_time_pct": 1.08,
+      "mem_rss_mb": 172.2,
+      "mem_priv_mb": 298.1,
+      "gpu_ms_s": 297.8,
+      "threads": 69.9,
+      "video_kbps": 5997.5,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    {
+      "run": 2,
+      "app": "obs",
+      "cpu_one_core_pct": 28.2,
+      "cpu_time_pct": 1.41,
+      "mem_rss_mb": 365.6,
+      "mem_priv_mb": 416.3,
+      "gpu_ms_s": 419.5,
+      "threads": 48.7,
+      "video_kbps": 6000.0,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    {
+      "run": 3,
+      "app": "obs",
+      "cpu_one_core_pct": 23.4,
+      "cpu_time_pct": 1.17,
+      "mem_rss_mb": 367.6,
+      "mem_priv_mb": 417.6,
+      "gpu_ms_s": 372.3,
+      "threads": 48.6,
+      "video_kbps": 5999.8,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    {
+      "run": 4,
+      "app": "phoenix",
+      "cpu_one_core_pct": 19.6,
+      "cpu_time_pct": 0.98,
+      "mem_rss_mb": 100.0,
+      "mem_priv_mb": 296.5,
+      "gpu_ms_s": 291.0,
+      "threads": 70.3,
+      "video_kbps": 5998.0,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    {
+      "run": 5,
+      "app": "phoenix",
+      "cpu_one_core_pct": 21.0,
+      "cpu_time_pct": 1.05,
+      "mem_rss_mb": 174.7,
+      "mem_priv_mb": 300.8,
+      "gpu_ms_s": 275.3,
+      "threads": 70.5,
+      "video_kbps": 5998.1,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    {
+      "run": 6,
+      "app": "obs",
+      "cpu_one_core_pct": 23.4,
+      "cpu_time_pct": 1.17,
+      "mem_rss_mb": 368.4,
+      "mem_priv_mb": 418.4,
+      "gpu_ms_s": 323.8,
+      "threads": 47.9,
+      "video_kbps": 5999.8,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    }
+  ],
+  "median": {
+    "phoenix": {
+      "cpu_one_core_pct": 21.0,
+      "cpu_time_pct": 1.05,
+      "mem_rss_mb": 172.2,
+      "mem_priv_mb": 298.1,
+      "gpu_ms_s": 291.0,
+      "threads": 70.3,
+      "video_kbps": 5998.0,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    "obs": {
+      "cpu_one_core_pct": 23.4,
+      "cpu_time_pct": 1.17,
+      "mem_rss_mb": 367.6,
+      "mem_priv_mb": 417.6,
+      "gpu_ms_s": 372.3,
+      "threads": 48.6,
+      "video_kbps": 5999.8,
+      "video_frames": 1800,
+      "max_gap_ms": 34,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    }
+  },
+  "phoenix_commit": "c88325158cae395571385e136746a7c3d37249a5",
+  "obs_version": "33.0.3",
+  "sha256": {
+    "phoenix-live.exe": "c3c4e2914d2df94e407c6929be0a8be2876e24d17083baf7258fb0ccc3486788",
+    "obs64.exe": "800924d5a9300ff6f0de227cd870bbac86790af5e93899d6740928e2013a359b",
+    "clip.avi": "75efa2188d87745c2ae978613981427f82abdd797c72044243d399dc7247123d",
+    "AppIcon.png": "26df272f19687725b6ea0bf62f8f7d8d8de6b55e35eb28b4dbffb050d3363c15"
+  },
+  "excluded_attempt": {
+    "app": "phoenix",
+    "reason": "Earlier quality analysis overlapped the first measurement. Repeated after run 6.",
+    "metrics": {
+      "cpu_one_core_pct": 22.8,
+      "cpu_time_pct": 1.14,
+      "mem_rss_mb": 171.0,
+      "mem_priv_mb": 298.0,
+      "gpu_ms_s": 269.9,
+      "threads": 70.9,
+      "frames": "2146"
+    }
+  },
+  "execution_order": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    1
+  ],
+  "settings": {
+    "resolution": "1920x1080",
+    "fps": 30,
+    "encoder": "NVIDIA H.264 High",
+    "rate_control": "CBR",
+    "video_kbps": 6000,
+    "audio_kbps": 160,
+    "audio": "AAC stereo 48 kHz",
+    "gop_frames": 60,
+    "b_frames": 0,
+    "preview": true,
+    "source": "90s MJPEG/PCM testsrc2 AVI and 96x96 logo",
+    "destination": "RTMP loopback",
+    "phoenix": "Media Foundation NVIDIA MFT, D3D11",
+    "obs": "NVENC P5, quarter resolution multipass, lookahead off"
+  },
+  "quality_samples": {
+    "1-phoenix": [
+      {
+        "source_seconds": 20,
+        "output_frame": 450,
+        "output_seconds": 15.0,
+        "thumbnail_mae": 0.6313,
+        "ssim": 0.990595,
+        "psnr_db": 39.68
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 690,
+        "output_seconds": 23.0,
+        "thumbnail_mae": 0.6658,
+        "ssim": 0.989809,
+        "psnr_db": 39.7
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 930,
+        "output_seconds": 31.0,
+        "thumbnail_mae": 0.6467,
+        "ssim": 0.990368,
+        "psnr_db": 39.95
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1170,
+        "output_seconds": 39.0,
+        "thumbnail_mae": 0.6286,
+        "ssim": 0.990385,
+        "psnr_db": 39.72
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1410,
+        "output_seconds": 47.0,
+        "thumbnail_mae": 0.6603,
+        "ssim": 0.98968,
+        "psnr_db": 39.63
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1650,
+        "output_seconds": 55.0,
+        "thumbnail_mae": 0.6431,
+        "ssim": 0.990461,
+        "psnr_db": 39.96
+      }
+    ],
+    "2-obs": [
+      {
+        "source_seconds": 20,
+        "output_frame": 587,
+        "output_seconds": 19.587,
+        "thumbnail_mae": 0.4366,
+        "ssim": 0.988654,
+        "psnr_db": 39.43
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 827,
+        "output_seconds": 27.587,
+        "thumbnail_mae": 0.4438,
+        "ssim": 0.988475,
+        "psnr_db": 39.5
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 1067,
+        "output_seconds": 35.587,
+        "thumbnail_mae": 0.433,
+        "ssim": 0.989141,
+        "psnr_db": 39.9
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1307,
+        "output_seconds": 43.587,
+        "thumbnail_mae": 0.4339,
+        "ssim": 0.988602,
+        "psnr_db": 39.41
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1547,
+        "output_seconds": 51.587,
+        "thumbnail_mae": 0.442,
+        "ssim": 0.988548,
+        "psnr_db": 39.55
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1787,
+        "output_seconds": 59.587,
+        "thumbnail_mae": 0.452,
+        "ssim": 0.989103,
+        "psnr_db": 39.88
+      }
+    ],
+    "3-obs": [
+      {
+        "source_seconds": 20,
+        "output_frame": 591,
+        "output_seconds": 19.721,
+        "thumbnail_mae": 0.4438,
+        "ssim": 0.988494,
+        "psnr_db": 39.42
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 831,
+        "output_seconds": 27.721,
+        "thumbnail_mae": 0.4484,
+        "ssim": 0.988726,
+        "psnr_db": 39.51
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 1071,
+        "output_seconds": 35.721,
+        "thumbnail_mae": 0.4303,
+        "ssim": 0.988927,
+        "psnr_db": 39.91
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1311,
+        "output_seconds": 43.721,
+        "thumbnail_mae": 0.4293,
+        "ssim": 0.988396,
+        "psnr_db": 39.4
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1551,
+        "output_seconds": 51.721,
+        "thumbnail_mae": 0.4457,
+        "ssim": 0.988697,
+        "psnr_db": 39.54
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1791,
+        "output_seconds": 59.721,
+        "thumbnail_mae": 0.4547,
+        "ssim": 0.98905,
+        "psnr_db": 39.9
+      }
+    ],
+    "4-phoenix": [
+      {
+        "source_seconds": 20,
+        "output_frame": 452,
+        "output_seconds": 15.067,
+        "thumbnail_mae": 0.6404,
+        "ssim": 0.990609,
+        "psnr_db": 39.7
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 692,
+        "output_seconds": 23.067,
+        "thumbnail_mae": 0.654,
+        "ssim": 0.989721,
+        "psnr_db": 39.7
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 932,
+        "output_seconds": 31.067,
+        "thumbnail_mae": 0.6286,
+        "ssim": 0.990423,
+        "psnr_db": 39.94
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1172,
+        "output_seconds": 39.067,
+        "thumbnail_mae": 0.6313,
+        "ssim": 0.990046,
+        "psnr_db": 39.65
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1412,
+        "output_seconds": 47.067,
+        "thumbnail_mae": 0.6612,
+        "ssim": 0.989159,
+        "psnr_db": 39.65
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1652,
+        "output_seconds": 55.067,
+        "thumbnail_mae": 0.6549,
+        "ssim": 0.990362,
+        "psnr_db": 39.9
+      }
+    ],
+    "5-phoenix": [
+      {
+        "source_seconds": 20,
+        "output_frame": 451,
+        "output_seconds": 15.034,
+        "thumbnail_mae": 0.6241,
+        "ssim": 0.990509,
+        "psnr_db": 39.7
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 691,
+        "output_seconds": 23.034,
+        "thumbnail_mae": 0.6621,
+        "ssim": 0.990101,
+        "psnr_db": 39.72
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 931,
+        "output_seconds": 31.034,
+        "thumbnail_mae": 0.6332,
+        "ssim": 0.990572,
+        "psnr_db": 39.96
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1171,
+        "output_seconds": 39.034,
+        "thumbnail_mae": 0.6458,
+        "ssim": 0.99032,
+        "psnr_db": 39.67
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1411,
+        "output_seconds": 47.034,
+        "thumbnail_mae": 0.654,
+        "ssim": 0.989234,
+        "psnr_db": 39.69
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1651,
+        "output_seconds": 55.034,
+        "thumbnail_mae": 0.6658,
+        "ssim": 0.99038,
+        "psnr_db": 39.89
+      }
+    ],
+    "6-obs": [
+      {
+        "source_seconds": 20,
+        "output_frame": 591,
+        "output_seconds": 19.721,
+        "thumbnail_mae": 0.4438,
+        "ssim": 0.988494,
+        "psnr_db": 39.42
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 831,
+        "output_seconds": 27.721,
+        "thumbnail_mae": 0.4484,
+        "ssim": 0.988726,
+        "psnr_db": 39.51
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 1071,
+        "output_seconds": 35.721,
+        "thumbnail_mae": 0.4303,
+        "ssim": 0.988927,
+        "psnr_db": 39.91
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1311,
+        "output_seconds": 43.721,
+        "thumbnail_mae": 0.4293,
+        "ssim": 0.988396,
+        "psnr_db": 39.4
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1551,
+        "output_seconds": 51.721,
+        "thumbnail_mae": 0.4457,
+        "ssim": 0.988697,
+        "psnr_db": 39.54
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1791,
+        "output_seconds": 59.721,
+        "thumbnail_mae": 0.4547,
+        "ssim": 0.98905,
+        "psnr_db": 39.9
+      }
+    ]
+  }
+}

@@ -3,10 +3,16 @@
 - **Repository**: `https://github.com/mohamedelbanna576/phoenix-live`
 - **Current branch**: `codex/windows-studio`
 - **Current Pull Request**: [#1](https://github.com/mohamedelbanna576/phoenix-live/pull/1) (`codex/windows-studio` → `main`, development branch)
-- **Last verified baseline commit**: `5a8dadfe10bf5a6bf3ab0a22bb524eb5504e3368`
-- **Latest CI run on baseline**: Run `49831245060` — **Success** (Windows x64, macOS Apple Silicon, JS/version validation all green)
-- **Current phase**: Phase 1 — Complete D3D11 GPU Acceleration
-- **Completed phases**: Phase 0 (Project Audit & Documentation)
+
+## Development snapshot · 16 December 2026
+
+Windows build c883251 passed 257 application and 12 platform tests with zero failures. Two external Twitch network tests were excluded. See the [hardware fixtures and commands](WINDOWS-STUDIO.md) and [controlled OBS comparisons](PERFORMANCE.md). The downloadable v0.4.1 predates this branch.
+
+- Verified BT.709 signaling and a red patch after correcting untagged MJPEG input.
+- Tested window restart with a synthetic application and browser animation, CSS and transparency with a local WebView2 page.
+- Verified process audio isolation using two simultaneous tones. The first run exposed invalid cleanup of a borrowed activation blob. The fix passed both the targeted repeat and the complete suite.
+- Tested gate, expander and three-band EQ on known signals. Tested buffered MP4 saves during recording, failed destination recovery, decoding and independent stop behavior.
+- Outstanding work includes GPU-resident capture and decode, device loss, actual games, remote overlay validation and browser audio, simultaneous routing, recording formats, Studio Mode and broader hardware coverage. Track scope in the [feature matrix](FEATURE_MATRIX.md) and [roadmap](ROADMAP.md).
 
 ## Build Environment (Windows 11 x64)
 
@@ -17,29 +23,13 @@
 - **WebView2 Runtime**: Installed (`159.0.4402.55`)
 - **OBS Studio**: Installed at `D:\obs-studio\bin\64bit\obs64.exe`
 
-## Windows milestone at 234bc77
+## Historical Windows milestone at 234bc77
 
 The branch now has a shared D3D11 compositor, preview downscaling, hardware video paths, WGC by default, PDH/DXGI telemetry, normalized CPU reporting and hardware-dependent HEVC recording. Windows source properties expose transforms, color adjustment, sharpening and keying. D3D11 and software composition both implement swipes, slides and luma wipe. Software composition does not reproduce the GPU-only filters.
 
 ### Verification
 
 On the RTX 4060 Laptop test system, 250 application tests and 10 platform tests passed. Two Twitch network tests were excluded. The run included 50 local publication cycles and the synthetic WGC window. GPU transition tests checked endpoints and direction against solid-color fixtures. The HEVC recording test initially produced no decodable frames with a fixed 200 ms wait. It now waits for six encoded frames with an eight-second timeout and checks the file with FFprobe and FFmpeg. Three additional recording test runs passed with D3D11 forced off once and on twice. FFprobe reported 60 frames for the H.264 profile-change fixture.
-
-Use a Windows developer shell and a local MP4 containing audio and video.
-
-```powershell
-$env:PHOENIX_LIVE_D3D11 = "1"
-$env:PHOENIX_TEST_MEDIA = (Resolve-Path target/match/clip.mp4).Path
-$env:PHOENIX_LIVE_MP4_OUT = Join-Path (Get-Location) "target/resume-recording.mp4"
-cargo test --workspace --locked --offline -- --include-ignored --skip network_tests --test-threads=1
-```
-
-### Outstanding verification and development
-
-1. Check CI for the latest PR revision. The preceding commit 38a87ba passed Windows, macOS and version checks.
-2. Validate the new controls interactively, including small windows, GPU loss, fallback and alternate adapters. Test actual games separately from synthetic windows.
-3. Repeat the release benchmark against OBS with the same fixtures and settings. Published v0.4.1 data remains historical.
-4. Continue capture work, Windows browser overlays, per-application audio, DSP, replay buffer and resilient recording. See the [feature matrix](FEATURE_MATRIX.md) and [roadmap](ROADMAP.md) for remaining work.
 
 ## Historical baseline decisions at 5a8dadf
 

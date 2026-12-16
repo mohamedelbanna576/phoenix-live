@@ -19,11 +19,13 @@ Set either value to `"0"` and restart to disable that path. Remove the overrides
 
 ## Reproduce the checks
 
-Run on an interactive Windows desktop with a DXGI-aware H.264 hardware encoder. Supply a local video file with audio. Repeat the platform command with both formats.
+See the [guide](GUIDE.md) for replay and application audio. Install WebView2 Runtime, FFmpeg and FFprobe, and Python with Tk and winsound. The isolation test plays two quiet tones through an active audio endpoint. The browser test renders local HTML. The game test restarts a synthetic window. Run on an interactive Windows desktop with a DXGI-aware H.264 hardware encoder. Supply a local video file with audio. Repeat the platform command with both formats.
 
 ```powershell
 cargo test --workspace --locked -- --test-threads=1
 $env:PHOENIX_LIVE_D3D11 = "1"
+ffmpeg -v error -f lavfi -i color=red:size=1280x720:rate=30 -frames:v 4 -c:v mjpeg -q:v 2 target/red-mjpeg.avi
+$env:PHOENIX_TEST_RED = (Resolve-Path target/red-mjpeg.avi).Path
 $env:PHOENIX_TEST_MEDIA = (Resolve-Path .\target\match\clip.mp4).Path
 cargo test -p phoenix-live-platform --locked -- --include-ignored --test-threads=1
 $env:PHOENIX_LIVE_MP4_OUT = Join-Path (Get-Location) "target/studio-codec-change.mp4"

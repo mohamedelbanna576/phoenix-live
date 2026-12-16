@@ -14,6 +14,8 @@ macOS asks for camera, microphone and screen recording permission the first time
 | --- | --- | --- |
 | `Ctrl+Shift+S` | `⇧⌘S` | Start / stop streaming |
 | `Ctrl+Shift+R` | `⇧⌘R` | Start / stop recording |
+| `Ctrl+Shift+B` | `⇧⌘B` | Start / stop replay buffering (development) |
+| `Ctrl+Shift+P` | `⇧⌘P` | Save a replay (development) |
 | `Ctrl+1` … `Ctrl+9` | `⌘1` … `⌘9` | Switch scene |
 | `Ctrl+,` | `⌘,` | Settings |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | `⌘Z` / `⇧⌘Z` | Undo / redo |
@@ -65,6 +67,18 @@ Turn it on in **Settings → Video** (1080×1920, 720×1280 or 4:5). It has its 
 - **Game capture (windowed)** on Windows uses Windows Graphics Capture. Open a windowed or borderless game, select it from the source picker and choose whether to include the cursor. The picker omits ambiguous matches. After restart, the executable path and window title must both match. If the game changes title between launches, select it again. Exclusive fullscreen and protected surfaces are unverified.
 
 - **Screen captures leave out macOS notifications** (banners and Notification Center), so a private message never shows up on stream or in a recording. You still see them. Turn it off in Settings → General.
+
+## Audio in the development build
+
+On Windows, open **Settings → Audio**, enable system audio and choose **Application**. Select **Entire desktop** for default output or choose a windowed process and its children. Windows process loopback requires build 20348 or newer. Phoenix stores the executable path locally. If it cannot identify a unique process when connecting, it waits silently. Keep the window open. Microphone and media sources still mix independently.
+
+Under **Microphone filters**, start with the gate off and all three EQ controls at 0 dB. Set the threshold just above your background level. Enable the 2:1 expander for softer attenuation below the threshold. The bands cross over at 200 Hz and 4 kHz. Watch the meter for clipping when boosting a band.
+
+## Replay in the development build
+
+Open **Settings → Recording → Replay buffer**. Set duration and encoded packet memory limit, then press **Start**. Buffering uses the recording encoder even when offline. The defaults are 30 seconds and 128 MiB. The limit can shorten clips at high bitrates. Clips start at a keyframe, so duration can vary.
+
+Press **Save replay** in Controls to write an MP4 to the recording folder. Wait for the success notification before opening it. Each buffer supports one save at a time. Saving temporarily retains a copy of the packet references. Stopping the buffer discards unsaved content. Shortcuts apply while Phoenix has focus.
 
 ## Recording
 

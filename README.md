@@ -63,21 +63,32 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 [Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. This branch enables both paths by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition. The published v0.4.1 packages predate these changes.
 
+| Preview feature | How to try it |
+| --- | --- |
+| Windowed games | Select the game window and choose whether to capture its cursor. Exclusive fullscreen remains unverified. |
+| Browser overlays | Add a trusted URL or HTML file and custom CSS. WebView2 renders the overlay with audio muted. |
+| Application audio | Choose one process under **Settings → Audio → Application**. Adjust the microphone gate, expander and EQ independently. |
+| Instant replay | Press **Ctrl+Shift+B** to buffer and **Ctrl+Shift+P** to save an MP4 while the app has focus. |
+
+[Setup and shortcuts](docs/GUIDE.md) · [Test coverage](docs/DEVELOPMENT_STATUS.md) · [Feature matrix](docs/FEATURE_MATRIX.md)
+
 ## Performance on Windows
 
-[Phoenix Live 10047ef](https://github.com/mohamedelbanna576/phoenix-live/commit/10047ef1a109949f550b4175b2b646644b805b06) and OBS Studio 33.0.3 streamed the same video and logo to a local RTMP receiver at 1080p30. Both delivered all 1,800 expected frames in each 60-second measurement. The table shows medians of three runs per app on one laptop.
+[Phoenix Live c883251](https://github.com/mohamedelbanna576/phoenix-live/commit/c88325158cae395571385e136746a7c3d37249a5) and OBS Studio 33.0.3 streamed the same moving video and logo to a local RTMP receiver at 1080p30. Both delivered 1,800 video frames per minute in all measured runs. These are medians from three one-minute runs per app on one laptop.
 
 | Metric | Phoenix Live development | OBS Studio 33.0.3 |
 | --- | ---: | ---: |
-| CPU across 20 logical processors | 1.26% | 1.55% |
-| CPU relative to one logical processor | 25.1% | 31.1% |
-| Resident memory | 170.8 MiB | 367.4 MiB |
-| Private memory | 296.4 MiB | 417.6 MiB |
-| GPU engine time | 274.6 ms/s | 410.4 ms/s |
+| CPU across 20 logical processors | 1.05% | 1.17% |
+| CPU relative to one logical processor | 21.0% | 23.4% |
+| Resident memory | 172.2 MiB | 367.6 MiB |
+| Private memory | 298.1 MiB | 417.6 MiB |
+| GPU engine time | 291.0 ms/s | 372.3 ms/s |
+| Sampled SSIM | 0.99036 | 0.98870 |
+| Sampled PSNR | 39.70 dB | 39.52 dB |
 
-Phoenix used 0.29 percentage points less total CPU at the median. CPU ranges overlapped. Encoder presets differ. These results cover a media scene with preview enabled and predate replay and application audio changes.
+Phoenix used 0.12 percentage points less total CPU and about 53% less resident memory at the median. Encoder presets differ. Picture scores cover 18 matched crops per app. Games, web overlays, replay and extra audio inputs were off.
 
-[Method and individual runs](docs/PERFORMANCE.md) · [Measurement data](docs/benchmark-windows-10047ef.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
+[Method and individual runs](docs/PERFORMANCE.md) · [Measurement data](docs/benchmark-windows-c883251.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
 
 ## Build from source
 

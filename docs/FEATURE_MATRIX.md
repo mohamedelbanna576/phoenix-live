@@ -50,9 +50,9 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | --- | --- | --- | --- |
 | Microphone capture (WASAPI / AVFoundation) | Implemented and verified | Implemented and verified | Multi-mic support planned. |
 | Desktop / system audio capture (WASAPI loopback) | Implemented and verified | Implemented and verified | Default render endpoint loopback. |
-| Application-specific audio capture (process loopback) | Missing | Missing | Windows 10 20348+ / Win11 WASAPI Process Loopback planned in Phase 4. |
+| Application-specific audio capture (process loopback) | Experimental | Missing | WASAPI process loopback for one application tree, verified with simultaneous 440 and 880 Hz sources. |
 | Audio mixer (volume, mute, peak meters, clip detect) | Implemented and verified | Implemented and verified | Solo, monitoring, RMS, sync offset, balance, mono, push-to-talk, multi-track routing planned. |
-| Voice DSP (80 Hz high-pass, compressor, lookahead limiter) | Implemented and verified | Implemented and verified | Noise gate, noise suppression, 3-band/parametric EQ, expander, de-esser, ducking planned. |
+| Voice DSP (80 Hz high-pass, compressor, lookahead limiter) | Implemented and verified | Implemented and verified | Stereo gate, 2:1 expander and three-band EQ added in development. Noise suppression, parametric EQ, de-esser and ducking remain open. |
 | AAC-LC encoding (48 kHz + 44.1 kHz) | Implemented and verified | Implemented and verified | Media Foundation AAC MFT on Windows (up to 192 kbps); AudioToolbox on macOS. |
 
 ## 4. Encoding, Recording & Streaming
@@ -66,7 +66,7 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | Rate control (CBR / VBR / ABR / CQP) | Partially implemented | Implemented and verified (CBR/ABR) | Windows supports CBR and VBR. Additional controls still need device verification. |
 | Crash-resistant MP4 recording (periodic `moov` checkpoints) | Implemented and verified | Implemented and verified | Verified 60/60 frames on codec/session switch with FFmpeg/FFprobe. |
 | MKV / Fragmented MP4 / Remux / Pause-Resume | Missing | Missing | Planned in Phase 7. |
-| Replay Buffer | Missing | Missing | Planned in Phase 7. |
+| Replay Buffer | Verified on Windows | Pending runtime verification | Bounded keyframe-aware MP4 saves with recording active. In-app shortcuts only. |
 | Multistream RTMP / RTMPS + Dynamic Bitrate + Auto-Reconnect | Implemented and verified | Implemented and verified | Independent horizontal + vertical canvases supported. |
 | SRT / RIST / WHIP streaming | Missing | Missing | Planned in Phase 9. |
 | Twitch & YouTube OAuth, Chat, Viewers, Enhanced Broadcasting | Implemented and verified | Implemented and verified | Requires OAuth client credentials at build/runtime. |

@@ -182,5 +182,307 @@
       102,
       240
     ]
+  },
+  "quality_samples": {
+    "1-phoenix": [
+      {
+        "source_seconds": 20,
+        "output_frame": 448,
+        "output_seconds": 14.934,
+        "thumbnail_mae": 0.654,
+        "ssim": 0.989614,
+        "psnr_db": 39.43
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 688,
+        "output_seconds": 22.934,
+        "thumbnail_mae": 0.6395,
+        "ssim": 0.990166,
+        "psnr_db": 39.67
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 928,
+        "output_seconds": 30.934,
+        "thumbnail_mae": 0.6513,
+        "ssim": 0.989921,
+        "psnr_db": 39.9
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1168,
+        "output_seconds": 38.934,
+        "thumbnail_mae": 0.6413,
+        "ssim": 0.990414,
+        "psnr_db": 39.62
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1408,
+        "output_seconds": 46.934,
+        "thumbnail_mae": 0.6467,
+        "ssim": 0.989839,
+        "psnr_db": 39.68
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1648,
+        "output_seconds": 54.934,
+        "thumbnail_mae": 0.6386,
+        "ssim": 0.990071,
+        "psnr_db": 39.92
+      }
+    ],
+    "2-obs": [
+      {
+        "source_seconds": 20,
+        "output_frame": 587,
+        "output_seconds": 19.587,
+        "thumbnail_mae": 0.4366,
+        "ssim": 0.988654,
+        "psnr_db": 39.43
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 827,
+        "output_seconds": 27.587,
+        "thumbnail_mae": 0.4438,
+        "ssim": 0.988475,
+        "psnr_db": 39.5
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 1067,
+        "output_seconds": 35.587,
+        "thumbnail_mae": 0.433,
+        "ssim": 0.989141,
+        "psnr_db": 39.9
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1307,
+        "output_seconds": 43.587,
+        "thumbnail_mae": 0.4339,
+        "ssim": 0.988602,
+        "psnr_db": 39.41
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1547,
+        "output_seconds": 51.587,
+        "thumbnail_mae": 0.442,
+        "ssim": 0.988548,
+        "psnr_db": 39.55
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1787,
+        "output_seconds": 59.587,
+        "thumbnail_mae": 0.452,
+        "ssim": 0.989103,
+        "psnr_db": 39.88
+      }
+    ],
+    "3-obs": [
+      {
+        "source_seconds": 20,
+        "output_frame": 586,
+        "output_seconds": 19.554,
+        "thumbnail_mae": 0.4357,
+        "ssim": 0.988743,
+        "psnr_db": 39.43
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 826,
+        "output_seconds": 27.554,
+        "thumbnail_mae": 0.4357,
+        "ssim": 0.988562,
+        "psnr_db": 39.53
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 1066,
+        "output_seconds": 35.554,
+        "thumbnail_mae": 0.4348,
+        "ssim": 0.988994,
+        "psnr_db": 39.89
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1306,
+        "output_seconds": 43.554,
+        "thumbnail_mae": 0.4357,
+        "ssim": 0.988666,
+        "psnr_db": 39.42
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1546,
+        "output_seconds": 51.554,
+        "thumbnail_mae": 0.4429,
+        "ssim": 0.988627,
+        "psnr_db": 39.5
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1786,
+        "output_seconds": 59.554,
+        "thumbnail_mae": 0.4583,
+        "ssim": 0.988826,
+        "psnr_db": 39.65
+      }
+    ],
+    "4-phoenix": [
+      {
+        "source_seconds": 20,
+        "output_frame": 442,
+        "output_seconds": 14.733,
+        "thumbnail_mae": 0.6368,
+        "ssim": 0.990678,
+        "psnr_db": 39.63
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 682,
+        "output_seconds": 22.733,
+        "thumbnail_mae": 0.6812,
+        "ssim": 0.990122,
+        "psnr_db": 39.69
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 922,
+        "output_seconds": 30.733,
+        "thumbnail_mae": 0.6522,
+        "ssim": 0.990242,
+        "psnr_db": 39.87
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1162,
+        "output_seconds": 38.733,
+        "thumbnail_mae": 0.6368,
+        "ssim": 0.990221,
+        "psnr_db": 39.67
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1402,
+        "output_seconds": 46.733,
+        "thumbnail_mae": 0.6431,
+        "ssim": 0.990294,
+        "psnr_db": 39.74
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1642,
+        "output_seconds": 54.733,
+        "thumbnail_mae": 0.6902,
+        "ssim": 0.990477,
+        "psnr_db": 39.9
+      }
+    ],
+    "5-phoenix": [
+      {
+        "source_seconds": 20,
+        "output_frame": 446,
+        "output_seconds": 14.867,
+        "thumbnail_mae": 0.6404,
+        "ssim": 0.990577,
+        "psnr_db": 39.72
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 686,
+        "output_seconds": 22.867,
+        "thumbnail_mae": 0.6603,
+        "ssim": 0.989873,
+        "psnr_db": 39.68
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 926,
+        "output_seconds": 30.867,
+        "thumbnail_mae": 0.6377,
+        "ssim": 0.990517,
+        "psnr_db": 39.94
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1166,
+        "output_seconds": 38.867,
+        "thumbnail_mae": 0.6404,
+        "ssim": 0.98994,
+        "psnr_db": 39.63
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1406,
+        "output_seconds": 46.867,
+        "thumbnail_mae": 0.6476,
+        "ssim": 0.990102,
+        "psnr_db": 39.7
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1646,
+        "output_seconds": 54.867,
+        "thumbnail_mae": 0.6585,
+        "ssim": 0.990321,
+        "psnr_db": 39.9
+      }
+    ],
+    "6-obs": [
+      {
+        "source_seconds": 20,
+        "output_frame": 586,
+        "output_seconds": 19.554,
+        "thumbnail_mae": 0.4357,
+        "ssim": 0.988743,
+        "psnr_db": 39.43
+      },
+      {
+        "source_seconds": 28,
+        "output_frame": 826,
+        "output_seconds": 27.554,
+        "thumbnail_mae": 0.4357,
+        "ssim": 0.988562,
+        "psnr_db": 39.53
+      },
+      {
+        "source_seconds": 36,
+        "output_frame": 1066,
+        "output_seconds": 35.554,
+        "thumbnail_mae": 0.4348,
+        "ssim": 0.988994,
+        "psnr_db": 39.89
+      },
+      {
+        "source_seconds": 44,
+        "output_frame": 1306,
+        "output_seconds": 43.554,
+        "thumbnail_mae": 0.4357,
+        "ssim": 0.988666,
+        "psnr_db": 39.42
+      },
+      {
+        "source_seconds": 52,
+        "output_frame": 1546,
+        "output_seconds": 51.554,
+        "thumbnail_mae": 0.4429,
+        "ssim": 0.988627,
+        "psnr_db": 39.5
+      },
+      {
+        "source_seconds": 60,
+        "output_frame": 1786,
+        "output_seconds": 59.554,
+        "thumbnail_mae": 0.4583,
+        "ssim": 0.988826,
+        "psnr_db": 39.65
+      }
+    ]
   }
 }

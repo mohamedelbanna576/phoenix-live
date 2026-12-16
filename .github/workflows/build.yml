@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify published benchmark medians and README
+        run: python3 scripts/check-benchmarks.py
       - name: Check JavaScript
         run: |
           node --check web/main.js
