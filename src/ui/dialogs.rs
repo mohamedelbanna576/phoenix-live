@@ -32,6 +32,7 @@ pub enum NewSource {
     Display,
     Window,
     Game,
+    FullscreenGame,
     Camera,
     Image,
     Video,
@@ -146,7 +147,7 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
             })
             .detach();
         }
-        NewSource::Display | NewSource::Window | NewSource::Game | NewSource::Camera => {
+        NewSource::Display | NewSource::Window | NewSource::Game | NewSource::FullscreenGame | NewSource::Camera => {
             if kind != NewSource::Camera && !devices::screen_permission() {
                 devices::request_screen_permission();
                 window.push_notification(
@@ -263,8 +264,10 @@ fn pick_device(m: &mut MainView, kind: NewSource, found: Devices, window: &mut W
                 .collect(),
         ),
         #[cfg(target_os = "windows")]
-        NewSource::Game => (
-            tr("Juego en ventana o sin bordes", "Windowed or borderless game"),
+        NewSource::Game | NewSource::FullscreenGame => (
+            if kind == NewSource::FullscreenGame {
+                tr("Juego a pantalla completa", "Fullscreen game")
+            } else { tr("Juego en ventana o sin bordes", "Windowed or borderless game") },
             tr("Abre el juego en una ventana e inténtalo de nuevo.", "Open the game in a window and try again."),
             found.shareable.windows.iter()
                 .filter(|w| !w.executable.is_empty() && !w.title.is_empty())
@@ -272,10 +275,13 @@ fn pick_device(m: &mut MainView, kind: NewSource, found: Devices, window: &mut W
                     .filter(|other| w.executable == other.executable && w.title == other.title).count() == 1)
                 .map(|w| Choice {
                     title: w.title.clone(),
-                    detail: format!("{} · {}×{} · WGC", w.app, w.width, w.height),
+                    detail: if kind == NewSource::FullscreenGame {
+                        format!("{} · DXGI · {}", w.app, tr("Monitor en primer plano", "Foreground monitor"))
+                    } else { format!("{} · {}×{} · WGC", w.app, w.width, w.height) },
                     name: format!("{} — {}", w.app, w.title),
                     kind: SourceKind::Game {
                         executable: w.executable.clone(), title: w.title.clone(), show_cursor: true,
+                        fullscreen: kind == NewSource::FullscreenGame,
                     },
                 }).collect(),
         ),
@@ -348,6 +354,12 @@ fn pick_device(m: &mut MainView, kind: NewSource, found: Devices, window: &mut W
                 .max_h(px(420.))
                 .gap_0p5()
                 .overflow_y_scrollbar()
+                .when(kind == NewSource::FullscreenGame, |el| {
+                    el.child(div().p_3().text_sm().child(tr(
+                        "Se captura todo el monitor mientras el juego está activo a pantalla completa. Pueden aparecer notificaciones y otras ventanas. Vuelve al juego para iniciar la captura.",
+                        "Captures the entire monitor while the game is focused and fullscreen. Notifications and overlays may appear. Return to the game to start capture.",
+                    )))
+                })
                 .when(choices.is_empty(), |el| {
                     el.child(div().p_3().text_sm().text_color(theme.muted_foreground).child(empty))
                 })
@@ -2103,8 +2115,8 @@ impl Render for SourceEditor {
         let effect_rows = current.as_ref().map(|s| self.effect_rows(&s.kind, &s.effects, cx)).unwrap_or_default();
         let device_row = match kind {
             #[cfg(target_os = "windows")]
-            Some(SourceKind::Game { show_cursor, .. }) => Some(row(
-                tr("Captura de juego", "Game capture"),
+            Some(SourceKind::Game { show_cursor, fullscreen, .. }) => Some(row(
+                if *fullscreen { tr("Monitor DXGI", "DXGI monitor") } else { tr("Captura de juego", "Game capture") },
                 Switch::new("game-cursor").small().label(tr("Mostrar cursor", "Show cursor"))
                     .checked(*show_cursor)
                     .on_change(cx.listener(|this, on: &bool, _, cx| this.set_cursor(*on, cx))),

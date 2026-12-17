@@ -72,8 +72,8 @@ pub fn start_capture(
             Arc::new(ScreenCapture::start(target, Some(slot), None, video, Some(consuming.clone())))
         }
         #[cfg(target_os = "windows")]
-        CaptureKey::Game { executable, title, cursor } => {
-            let target = ScreenTarget::Game { executable: executable.clone(), title: title.clone(), cursor: *cursor };
+        CaptureKey::Game { executable, title, cursor, fullscreen } => {
+            let target = ScreenTarget::Game { executable: executable.clone(), title: title.clone(), cursor: *cursor, fullscreen: *fullscreen };
             Arc::new(ScreenCapture::start(target, Some(slot), None, video, Some(consuming.clone())))
         }
         CaptureKey::Window(id) => {

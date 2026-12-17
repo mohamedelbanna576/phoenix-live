@@ -932,7 +932,15 @@ pub enum SourceKind {
     },
     Window { window_id: u32, title: String },
     /// Bind to one game window across launches without persisting a reusable HWND.
-    Game { executable: String, title: String, #[serde(default)] show_cursor: bool },
+    Game {
+        executable: String,
+        title: String,
+        #[serde(default)]
+        show_cursor: bool,
+        /// Explicitly opt in to foreground monitor capture. Old scenes stay window-only.
+        #[serde(default)]
+        fullscreen: bool,
+    },
     Camera { device_id: String },
     Image { path: String },
     /// Archivo de vídeo; su audio entra en la mezcla salvo que esté silenciado.

@@ -3367,6 +3367,7 @@ impl Dock {
                     .item(item(tr("Captura de ventana", "Window capture"), AppIcon::Window.icon(), dialogs::NewSource::Window))
                     .when(cfg!(target_os = "windows"), |menu| {
                         menu.item(item(tr("Captura de juego (ventana)", "Game capture (windowed)"), AppIcon::Monitor.icon(), dialogs::NewSource::Game))
+                            .item(item(tr("Juego a pantalla completa (monitor)", "Fullscreen game (monitor)"), AppIcon::Monitor.icon(), dialogs::NewSource::FullscreenGame))
                     })
                     .item(item(tr("Cámara", "Camera"), AppIcon::Camera.icon(), dialogs::NewSource::Camera))
                     .separator()
@@ -4428,6 +4429,10 @@ pub struct Devices {
 impl Devices {
     /// Bloqueante (hasta ~3 s): llamar en segundo plano.
     pub fn load(kind: dialogs::NewSource) -> Self {
+        #[cfg(target_os = "windows")]
+        if kind == dialogs::NewSource::FullscreenGame {
+            return Self { shareable: devices::list_sources(true), cameras: Vec::new() };
+        }
         if kind == dialogs::NewSource::Camera {
             Self { shareable: ShareableContent::default(), cameras: devices::list_cameras() }
         } else {

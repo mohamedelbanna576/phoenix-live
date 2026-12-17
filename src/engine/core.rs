@@ -2936,3 +2936,92 @@ fn replay_saves_decodable_av_and_keeps_recording_independent() {
     engine.shutdown();
     engine.wait_for_outputs();
 }
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+#[ignore = "interactive fullscreen D3D11 fixture; run scripts/test-fullscreen.ps1"]
+fn exclusive_dxgi_game_focus_and_recovery() {
+    let fixture = std::env::var_os("PHOENIX_TEST_FULLSCREEN").expect("build the DXGI fixture first");
+    let mut child = std::process::Command::new(fixture).spawn().unwrap();
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let target = loop {
+        if let Some(w) = platform::cg::enumerate_game_windows(true).into_iter().find(|w| w.pid == pid) {
+            break w;
+        }
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline, "no fixture window");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let files = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.output.record_dir = files.path().to_string_lossy().into_owned();
+    cfg.video.width = 1280;
+    cfg.video.height = 720;
+    cfg.video.fps = 30;
+    let kind = SourceKind::Game {
+        executable: target.executable, title: target.title, show_cursor: false, fullscreen: true,
+    };
+    let key = CaptureKey::for_source(&kind).unwrap();
+    cfg.scenes[0].sources = vec![Source::new("Fullscreen", kind, (1280,720))];
+    let (engine, _preview) = Engine::new(&cfg);
+    let slot = engine.inner.captures.lock()[&key].slot.clone();
+    let recording = engine.start_record(&cfg).unwrap();
+    let mut counts = [0usize; 2];
+    let mut cleared = false;
+    let mut minimized = false;
+    let mut last = 0;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() { break status; }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("fullscreen fixture timed out");
+        }
+        let generation = slot.generation();
+        if generation != last {
+            last = generation;
+            if let Some(frame) = slot.get() {
+                let i = frame.height() / 2 * frame.stride() + frame.width() / 2 * 4;
+                let [b, g, r]: [u8; 3] = frame.bgra()[i..i+3].try_into().unwrap();
+                if r > 60 && g < 30 && b < 30 { counts[0] += 1; }
+                if g > 60 && r < 30 && b < 30 && minimized { counts[1] += 1; }
+            } else if counts[0] >= 3 {
+                cleared = true;
+            }
+        }
+        if cleared && !minimized && slot.get().is_none()
+            && !platform::cg::enumerate_windows().iter().any(|w| w.pid == pid)
+            && platform::cg::enumerate_game_windows(true).iter().any(|w| w.pid == pid)
+        {
+            minimized = true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    eprintln!("frames per phase {counts:?}, cleared={cleared}, minimized={minimized}, status={status}");
+    assert!(status.success() && counts.iter().all(|n| *n >= 3) && cleared && minimized);
+    assert!(slot.get().is_none(), "stale frame after exit");
+    engine.stop_record();
+    engine.shutdown();
+    engine.wait_for_outputs();
+    let decoded = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"]).arg(recording)
+        .args(["-an", "-vf", "crop=32:32,scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        .output().unwrap();
+    assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+    let mut phases = [0; 3];
+    for rgb in decoded.stdout.chunks_exact(3) {
+        let (r, g, b) = (rgb[0], rgb[1], rgb[2]);
+        if r > 60 && g < 35 && b < 35 && phases[1] == 0 {
+            phases[0] += 1;
+        } else if r < 35 && g < 35 && b < 35 && phases[0] > 0 && phases[2] == 0 {
+            phases[1] += 1;
+        } else if g > 60 && r < 35 && b < 35 && phases[1] > 0 {
+            phases[2] += 1;
+        }
+    }
+    eprintln!("decoded MP4 frames red / blank / green: {phases:?}");
+    assert!(phases.iter().all(|n| *n >= 10), "missing recorded phase {phases:?}");
+}

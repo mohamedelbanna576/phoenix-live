@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayDesc {
     pub id: u32,
     pub uuid: String,
@@ -148,12 +148,60 @@ pub fn main_display_id() -> u32 {
 }
 
 pub fn enumerate_windows() -> Vec<WindowDesc> {
-    let mut out = Vec::<WindowDesc>::new();
-    // SAFETY: `EnumWindows` synchronously invokes `window_enum_proc` with valid `&mut out`.
+    enumerate_game_windows(false)
+}
+
+/// Exclusive applications commonly minimize when the user opens the source picker.
+pub fn enumerate_game_windows(include_minimized: bool) -> Vec<WindowDesc> {
+    let mut state = (Vec::<WindowDesc>::new(), include_minimized);
+    // SAFETY: EnumWindows invokes the callback synchronously with this exact tuple.
     unsafe {
-        let _ = EnumWindows(Some(window_enum_proc), LPARAM((&raw mut out) as isize));
+        let _ = EnumWindows(Some(window_enum_proc), LPARAM((&raw mut state) as isize));
     }
-    out
+    state.0
+}
+
+/// Return the output only when the selected foreground client's bounds cover it exactly.
+/// This checks geometry, not whether the game's swap chain is exclusive.
+pub fn fullscreen_output(id: u32, pid: u32) -> Option<DisplayDesc> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromWindow, MONITOR_DEFAULTTONULL};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
+    let hwnd = HWND(id as usize as *mut _);
+    // SAFETY: All output buffers are stack-owned. An invalid/reused HWND fails closed.
+    unsafe {
+        if pid == 0 || GetForegroundWindow() != hwnd || window_pid(id) != pid
+            || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+        {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).ok()?;
+        if cloaked != 0 { return None; }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let mut origin = POINT::default();
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client).ok()?;
+        if !ClientToScreen(hwnd, &mut origin).as_bool()
+            || !GetMonitorInfoW(monitor, &raw mut info.monitorInfo).as_bool()
+        {
+            return None;
+        }
+        let r = info.monitorInfo.rcMonitor;
+        if origin.x != r.left || origin.y != r.top || client.right != r.right - r.left
+            || client.bottom != r.bottom - r.top || client.right <= 0 || client.bottom <= 0
+        {
+            return None;
+        }
+        let uuid = wide_to_string(&info.szDevice);
+        Some(DisplayDesc {
+            id: stable_display_id(&uuid), uuid, name: String::new(), x: r.left, y: r.top,
+            width: client.right as u32, height: client.bottom as u32,
+            primary: info.monitorInfo.dwFlags & 1 != 0,
+        })
+    }
 }
 
 /// Recheck ownership before binding a WGC session and before publishing its frames.
@@ -182,10 +230,11 @@ fn process_image_path(pid: u32) -> String {
 }
 
 unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: `lparam` points to `Vec<WindowDesc>` alive during `EnumWindows`.
+    // SAFETY: `lparam` points to the enumeration state alive during `EnumWindows`.
     unsafe {
-        let out = &mut *(lparam.0 as *mut Vec<WindowDesc>);
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        let (out, include_minimized) = &mut *(lparam.0 as *mut (Vec<WindowDesc>, bool));
+        let minimized = IsIconic(hwnd).as_bool();
+        if !IsWindowVisible(hwnd).as_bool() || (minimized && !*include_minimized) {
             return BOOL(1);
         }
         let mut cloaked = 0u32;
@@ -227,7 +276,7 @@ unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
         let w = (rect.right - rect.left).max(0) as u32;
         let h = (rect.bottom - rect.top).max(0) as u32;
-        if w < 120 || h < 80 {
+        if !minimized && (w < 120 || h < 80) {
             return BOOL(1);
         }
         let mut pid = 0u32;
@@ -397,6 +446,11 @@ impl DxgiDuplicator {
                     return Some(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady });
                 }
                 let tex: ID3D11Texture2D = res?.cast().ok()?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut desc);
+                if desc.Width != self.width || desc.Height != self.height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                    return None;
+                }
                 self.ctx.CopyResource(&self.staging, &tex);
 
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -437,8 +491,8 @@ impl DxgiDuplicator {
                 buf
             })();
 
-            let _ = self.dupl.ReleaseFrame();
-            Ok(out.unwrap_or(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady }))
+            self.dupl.ReleaseFrame().map_err(|_| ())?;
+            out.ok_or(())
         }
     }
 }
@@ -483,6 +537,15 @@ impl DisplayCapturer {
     /// Captures a frame via DXGI Desktop Duplication when available, automatically seeding or
     /// falling back to GDI whenever DXGI has not presented yet or access is transiently lost.
     pub fn capture(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
+        self.capture_output(display, cursor, max_w, max_h, true)
+    }
+
+    /// Fullscreen games must never drop through to BitBlt during a mode switch.
+    pub fn capture_game(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
+        self.capture_output(display, cursor, max_w, max_h, false)
+    }
+
+    fn capture_output(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32, allow_gdi: bool) -> DisplayCapture {
         let (want_w, want_h) = fit_dimensions(display.width.max(2), display.height.max(2), max_w.max(64), max_h.max(64));
         let target_sig = (display.uuid.clone(), want_w, want_h);
         if self.last_target.as_ref() != Some(&target_sig) {
@@ -506,8 +569,8 @@ impl DisplayCapturer {
                 self.dxgi = None;
                 self.dxgi = DxgiDuplicator::open(&display.uuid);
                 if self.dxgi.is_none() {
-                    log::warn!("DXGI Desktop Duplication unavailable for {}; using GDI capture fallback", display.uuid);
-                    self.dxgi_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    log::warn!("DXGI Desktop Duplication unavailable for {}", display.uuid);
+                    self.dxgi_retry_at = Some(Instant::now() + Duration::from_millis(if allow_gdi { 5000 } else { 500 }));
                 } else {
                     self.dxgi_retry_at = None;
                 }
@@ -597,6 +660,7 @@ impl DisplayCapturer {
             }
         }
 
+        if !allow_gdi { return DisplayCapture::Unavailable; }
         match capture_display_with_dib(&mut self.dib, display, cursor, max_w, max_h, Some(&self.bytes_pool)) {
             Some(f) => DisplayCapture::Frame(f),
             None => DisplayCapture::Unavailable,

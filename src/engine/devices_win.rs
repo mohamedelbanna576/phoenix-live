@@ -48,11 +48,15 @@ pub struct ShareableContent {
 }
 
 pub fn list_shareable() -> ShareableContent {
+    list_sources(false)
+}
+
+pub fn list_sources(include_minimized: bool) -> ShareableContent {
     let displays = platform::cg::enumerate_displays()
         .into_iter()
         .map(|d| DisplayInfo { id: d.id, uuid: d.uuid, width: d.width, height: d.height })
         .collect();
-    let windows = platform::cg::enumerate_windows()
+    let windows = platform::cg::enumerate_game_windows(include_minimized)
         .into_iter()
         .map(|w| WindowInfo { id: w.id, title: w.title, app: w.app, executable: w.executable, width: w.width, height: w.height })
         .collect();
@@ -95,7 +99,7 @@ pub fn set_hide_notifications(_on: bool) {}
 pub enum ScreenTarget {
     Display { display: DisplayRef, cursor: bool },
     Window(u32),
-    Game { executable: String, title: String, cursor: bool },
+    Game { executable: String, title: String, cursor: bool, fullscreen: bool },
     SystemAudio { path: Option<String>, gate: Arc<parking_lot::Mutex<bool>> },
 }
 
@@ -106,6 +110,55 @@ fn game_window(windows: &[platform::cg::WindowDesc], executable: &str, title: &s
     let mut candidates = windows.iter().filter(|w| w.executable == executable && w.title == title);
     let first = candidates.next()?;
     (first.pid != 0 && candidates.next().is_none()).then_some((first.id, first.pid))
+}
+
+#[derive(Default)]
+struct FullscreenCapture {
+    bound: Option<(u32, u32)>,
+    session: Option<(platform::cg::DisplayDesc, platform::cg::DisplayCapturer)>,
+}
+
+impl FullscreenCapture {
+    fn suspend(&mut self, slot: &FrameSlot) -> Duration {
+        slot.clear_live_frame();
+        self.session = None;
+        Duration::from_millis(if self.bound.is_some() { 80 } else { 500 })
+    }
+
+    fn tick(&mut self, executable: &str, title: &str, cursor: bool, slot: &FrameSlot,
+            active: Option<&AtomicBool>, size: (u32, u32), fps: u32) -> Duration {
+        use platform::cg::{DisplayCapture, DisplayCapturer, enumerate_game_windows, fullscreen_output, window_pid};
+        let enabled = || active.is_none_or(|flag| flag.load(Ordering::Acquire));
+        if !enabled() {
+            return self.suspend(slot);
+        }
+        if self.bound.is_none() {
+            self.bound = game_window(&enumerate_game_windows(true), executable, title);
+        }
+        let Some((id, pid)) = self.bound else { return self.suspend(slot) };
+        if window_pid(id) != pid {
+            self.bound = None;
+            return self.suspend(slot);
+        }
+        let Some(display) = fullscreen_output(id, pid) else { return self.suspend(slot) };
+        let Some((_, capture)) = self.session.as_mut().filter(|(current, _)| current == &display) else {
+            // Allow a newly foreground swap chain to present before sampling.
+            slot.clear_live_frame();
+            self.session = Some((display, DisplayCapturer::new()));
+            return Duration::from_millis(80);
+        };
+        let result = capture.capture_game(&display, cursor, size.0, size.1);
+        // Focus or monitor geometry can change while AcquireNextFrame/Map blocks.
+        if !enabled() || fullscreen_output(id, pid).as_ref() != Some(&display) {
+            return self.suspend(slot);
+        }
+        match result {
+            DisplayCapture::Frame(frame) => slot.publish(frame),
+            DisplayCapture::Unchanged => {}
+            DisplayCapture::Unavailable => slot.clear_live_frame(),
+        }
+        Duration::from_secs_f64(1.0 / fps.clamp(1, 60) as f64)
+    }
 }
 
 fn push_audio(input: &AudioInput, samples: &[f32], channels: u32, rate: u32) {
@@ -178,7 +231,21 @@ impl ScreenCapture {
             .name("phoenix-live-capture".into())
             .spawn(move || {
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
-                if let ScreenTarget::Game { executable, title, cursor } = &target {
+                if let ScreenTarget::Game { executable, title, cursor, fullscreen } = &target {
+                    if *fullscreen {
+                        let mut game = FullscreenCapture::default();
+                        while !stop.load(Ordering::Relaxed) {
+                            let started = Instant::now();
+                            let delay = game.tick(executable, title, *cursor, &slot, active.as_deref(),
+                                (max_w_live.load(Ordering::Relaxed), max_h_live.load(Ordering::Relaxed)),
+                                fps_live.load(Ordering::Relaxed));
+                            while !stop.load(Ordering::Relaxed) && started.elapsed() < delay {
+                                std::thread::sleep(delay.saturating_sub(started.elapsed()).min(Duration::from_millis(40)));
+                            }
+                        }
+                        slot.clear_live_frame();
+                        return;
+                    }
                     while !stop.load(Ordering::Relaxed) {
                         if let Some((id, pid)) = game_window(&platform::cg::enumerate_windows(), executable, title)
                             && platform::cg::window_pid(id) == pid
@@ -433,7 +500,7 @@ root.mainloop()
     };
     let slot = Arc::new(FrameSlot::default());
     let capture = ScreenCapture::start(
-        ScreenTarget::Game { executable, title: title.clone(), cursor: false },
+        ScreenTarget::Game { executable, title: title.clone(), cursor: false, fullscreen: false },
         Some(slot.clone()), None, &VideoSettings::default(), None,
     );
     let expect = |color: Option<[u8; 3]>| {
