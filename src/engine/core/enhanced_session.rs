@@ -279,13 +279,18 @@ impl Engine {
         // para no bloquear `Engine::stats()` en la interfaz.
         for (track, t) in plan.tracks.iter().enumerate() {
             let divisor = t.divisor.max(1);
+            let kind = if t.kind.is_hevc() && !EncoderKind::hevc_hardware_supported() {
+                EncoderKind::H264Hardware
+            } else {
+                t.kind
+            };
             let cfg = VideoEncoderConfig {
                 width: t.width,
                 height: t.height,
                 fps: (fps / divisor).max(1),
                 bitrate_kbps: t.kbps,
                 keyframe_sec: t.keyint_sec,
-                kind: t.kind,
+                kind,
                 profile: t.profile,
                 rate_control: RateControl::Cbr,
                 real_time: true,
@@ -309,7 +314,7 @@ impl Engine {
             tracks.push(Track {
                 canvas: t.canvas,
                 encoder: Arc::new(encoder),
-                kind: t.kind,
+                kind,
                 width: t.width,
                 height: t.height,
                 kbps: t.kbps,
@@ -415,6 +420,7 @@ impl Engine {
                     kind: t.kind,
                     hardware: t.encoder.hardware(),
                     detail: Some(format!("Twitch {}×{}", t.width, t.height)),
+                    name: t.encoder.name(),
                 });
             }
             if let Some(b) = e.hub.broadcaster.read().as_ref() {
@@ -712,7 +718,7 @@ pub(super) mod tests {
                         let (track, header, keyframe, fourcc) = parse_video(&msg.payload);
                         let t = track as usize;
                         assert!(t < 3, "pista {t}");
-                        let want_fourcc = if cfg!(target_os = "macos") && t == 2 { b"hvc1" } else { b"avc1" };
+                        let want_fourcc = if EncoderKind::hevc_hardware_supported() && t == 2 { b"hvc1" } else { b"avc1" };
                         assert_eq!(&fourcc, want_fourcc, "códec de la pista {t}");
                         if header {
                             seen_header[t] = true;

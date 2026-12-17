@@ -414,6 +414,11 @@ impl VideoEncoder {
         }
     }
 
+    /// Nombre específico del codificador si el sistema lo reporta.
+    pub fn name(&self) -> Option<String> {
+        None
+    }
+
     /// Bitrate de vídeo actual (kbps).
     pub fn bitrate_kbps(&self) -> u32 {
         self.bitrate_kbps.load(Ordering::Relaxed)

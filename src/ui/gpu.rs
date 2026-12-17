@@ -46,12 +46,20 @@ pub fn status_item(main: &Entity<MainView>, cx: &App) -> Stateful<Div> {
         (_, Some(u)) => trf!("GPU {u:.0} %", "GPU {u:.0}%"),
         (_, None) => "GPU".to_string(),
     };
+    let d3d11_active = cfg!(target_os = "windows")
+        && matches!(s.gpu.renderer, Renderer::Metal { registry_id, .. } if registry_id != 0);
     let tooltip = match found.first() {
         Some(f) => trf!("{}\nHaz clic para ver por qué y cómo arreglarlo.", "{}\nClick to see why and how to fix it.", f.title),
+        None if d3d11_active => tr(
+            "Composición Direct3D 11 y codificación por hardware en la GPU.\nHaz clic para ver estadísticas y detalles.",
+            "Direct3D 11 compositing and hardware encoding on the GPU.\nClick for stats and details.",
+        )
+        .to_string(),
         None if cfg!(target_os = "windows") => tr(
-            "Composición en la CPU. Haz clic para ver el codificador activo.",
-            "Compositing on the CPU. Click to see the active encoder.",
-        ).to_string(),
+            "Composición por CPU (respaldo). Haz clic para ver estadísticas y el codificador activo.",
+            "Compositing on the CPU (fallback). Click for stats and the active encoder.",
+        )
+        .to_string(),
         None => tr(
             "Composición y codificación en la GPU.\nHaz clic para ver los detalles.",
             "Compositing and encoding on the GPU.\nClick for details.",
@@ -140,10 +148,15 @@ fn panel_body(main: &Entity<MainView>, cx: &App) -> Div {
                         "Captura, composición, preview y codificación comparten buffers de GPU (IOSurface): el vídeo no pasa por la CPU mientras todo esté en verde.",
                         "Capture, compositing, preview and encoding share GPU buffers (IOSurface): video never goes through the CPU while everything is green.",
                     )
+                } else if matches!(s.gpu.renderer, Renderer::Metal { registry_id, .. } if registry_id != 0) {
+                    tr(
+                        "Decodificación DXVA, composición Direct3D 11 y codificación Media Foundation comparten el mismo dispositivo DXGI en la GPU.",
+                        "DXVA decoding, Direct3D 11 compositing, and Media Foundation encoding share the same DXGI GPU device.",
+                    )
                 } else {
                     tr(
-                        "Interfaz acelerada por DirectX con captura nativa de Windows y codificación H.264/AAC por Media Foundation.",
-                        "DirectX-accelerated interface with native Windows capture and Media Foundation H.264/AAC encoding.",
+                        "Composición en CPU (respaldo) con codificación H.264/HEVC/AAC por Media Foundation.",
+                        "CPU compositing fallback with Media Foundation H.264/HEVC/AAC encoding.",
                     )
                 }),
         )
@@ -163,7 +176,12 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
             .when_some(level, |el, level| el.child(dot(level, cx)))
     };
     let (composition, composition_level) = match &s.gpu.renderer {
-        Renderer::Metal { .. } if cfg!(target_os = "windows") => ("CPU · BGRA".into(), Level::Ok),
+        Renderer::Metal { name, registry_id } if cfg!(target_os = "windows") && *registry_id != 0 => {
+            (format!("Direct3D 11 · {name}"), Level::Ok)
+        }
+        Renderer::Metal { name, .. } if cfg!(target_os = "windows") => {
+            (trf!("CPU · BGRA (respaldo, {name})", "CPU · BGRA (fallback, {name})"), Level::Warn)
+        }
         Renderer::Metal { name, .. } => (format!("Metal · {name}"), Level::Ok),
         Renderer::Pending => (tr("Sin componer todavía", "Not compositing yet").into(), Level::Ok),
         Renderer::Failed => (tr("Sin GPU: no se pudo inicializar el compositor", "No GPU: could not initialize the compositor").into(), Level::Bad),
@@ -213,6 +231,45 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
             Level::Bad,
         ),
     };
+    let gpu_engines = {
+        let mut parts = Vec::new();
+        if let Some(v) = s.gpu.engine_3d {
+            parts.push(format!("3D {v:.0}%"));
+        }
+        if let Some(v) = s.gpu.engine_encode {
+            parts.push(trf!("Cod. {v:.0}%", "Enc {v:.0}%"));
+        }
+        if let Some(v) = s.gpu.engine_decode {
+            parts.push(trf!("Dec. {v:.0}%", "Dec {v:.0}%"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    };
+    let vram = match (s.gpu.vram_used_mb, s.gpu.vram_budget_mb) {
+        (Some(used), Some(budget)) if budget > 0.0 => {
+            let pct = (used / budget * 100.0).clamp(0.0, 100.0);
+            let lvl = if pct >= 90.0 { Level::Warn } else { Level::Ok };
+            Some((format!("{used:.0} / {budget:.0} MiB ({pct:.0}%)"), lvl))
+        }
+        (Some(used), _) => Some((format!("{used:.0} MiB"), Level::Ok)),
+        _ => None,
+    };
+    let cpu_summary = trf!(
+        "{:.1} % ({:.1} % en 1 hilo · {} hilos)",
+        "{:.1}% ({:.1}% 1-core · {} threads)",
+        s.cpu_percent,
+        s.cpu_one_core_percent,
+        s.logical_cpus.max(1)
+    );
+    let render_summary = if s.frames_lagged > 0 {
+        (
+            trf!("{:.1} fps · {} frames perdidos", "{:.1} fps · {} lagged frames", s.render_fps, s.frames_lagged),
+            Level::Warn,
+        )
+    } else {
+        (format!("{:.1} fps · 0 lag", s.render_fps), Level::Ok)
+    };
+    let d3d11_active = cfg!(target_os = "windows")
+        && matches!(s.gpu.renderer, Renderer::Metal { registry_id, .. } if registry_id != 0);
     v_flex()
         .text_sm()
         .child(row(tr("Composición", "Compositing"), composition, Some(composition_level)))
@@ -220,15 +277,26 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
             "Preview",
             if cfg!(target_os = "macos") {
                 tr("Reescalado en la GPU desde la composición", "Scaled on the GPU from the composite").into()
+            } else if d3d11_active {
+                tr("Reescalado en Direct3D 11 (UI DirectX)", "Scaled on Direct3D 11 (DirectX UI)").into()
             } else {
                 tr("Renderizado en DirectX (GPUI)", "Rendered in DirectX (GPUI)").into()
             },
             Some(composition_level),
         ))
         .children(encoder_rows)
+        .child(row(tr("Uso de GPU", "GPU usage"), usage.0, usage.1))
+        .when_some(gpu_engines, |el, engines| {
+            el.child(row(tr("Motores GPU", "GPU engines"), engines, None))
+        })
+        .when_some(vram, |el, (vram_text, vram_lvl)| {
+            el.child(row("VRAM", vram_text, Some(vram_lvl)))
+        })
+        .child(row(tr("CPU de la app", "App CPU"), cpu_summary, None))
+        .child(row(tr("Memoria RAM", "Process RAM"), format!("{:.0} MiB", s.mem_mb), None))
+        .child(row(tr("Renderizado", "Rendering"), render_summary.0, Some(render_summary.1)))
         .when(cfg!(target_os = "macos"), |el| {
-            el.child(row(tr("Uso de GPU", "GPU usage"), usage.0, usage.1))
-                .child(row(tr("Temperatura", "Temperature"), thermal.0.into(), Some(thermal.1)))
+            el.child(row(tr("Temperatura", "Temperature"), thermal.0.into(), Some(thermal.1)))
                 .child(row(
                     tr("Bajo consumo", "Low Power Mode"),
                     if s.gpu.low_power_mode { tr("Activado", "On").into() } else { tr("Desactivado", "Off").into() },
@@ -240,9 +308,17 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
 fn encoder_name(kind: EncoderKind, status: Option<&EncoderStatus>) -> String {
     #[cfg(target_os = "windows")]
     {
+        let codec = if kind.is_hevc() { "HEVC" } else { "H.264" };
+        if let Some(name) = status.and_then(|s| s.name.as_deref()) {
+            return match status.and_then(|s| s.hardware) {
+                Some(true) => format!("{name} · hardware"),
+                Some(false) => format!("{name} · CPU"),
+                None => name.to_string(),
+            };
+        }
         match status.and_then(|s| s.hardware) {
-            Some(true) => "Media Foundation H.264 · hardware".into(),
-            Some(false) => "Media Foundation H.264 · CPU".into(),
+            Some(true) => format!("Media Foundation {codec} · hardware"),
+            Some(false) => format!("Media Foundation {codec} · CPU"),
             None => kind.label().into(),
         }
     }

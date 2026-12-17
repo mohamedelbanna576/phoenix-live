@@ -68,4 +68,4 @@ pub(crate) fn from_system(f: impl FnOnce()) {
 mod win;
 
 #[cfg(target_os = "windows")]
-pub use win::{aac, audio_win, cg, cv, fs, gpu_win, input, locale, media_win, process, window};
+pub use win::{aac, audio_win, cg, cv, d3d_compositor, d3d_device, fs, gpu_win, input, locale, media_win, process, web_overlay, wgc, window};

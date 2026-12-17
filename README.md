@@ -59,20 +59,37 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 </details>
 
+### Windows development preview
+
+[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. This branch enables both paths by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition. The published v0.4.1 packages predate these changes.
+
+| Preview feature | How to try it |
+| --- | --- |
+| Windowed games | Select the game window and choose whether to capture its cursor. |
+| Fullscreen games | Choose **Fullscreen game (monitor)** and return to the game. This captures the focused game’s monitor, including visible overlays. [Test and limits](docs/WINDOWS-STUDIO.md#fullscreen-games) |
+| Browser overlays | Add a trusted URL or HTML file and custom CSS. WebView2 renders the overlay with audio muted. |
+| Application audio | Choose one process under **Settings → Audio → Application**. Adjust the microphone gate, expander and EQ independently. |
+| Instant replay | Press **Ctrl+Shift+B** to buffer and **Ctrl+Shift+P** to save an MP4 while the app has focus. |
+
+[Setup and shortcuts](docs/GUIDE.md) · [Test coverage](docs/DEVELOPMENT_STATUS.md) · [Feature matrix](docs/FEATURE_MATRIX.md)
+
 ## Performance on Windows
 
-**OBS used 56.2% less CPU time. Phoenix Live used 46.9% less resident memory.** Both streamed the same moving video and logo over local RTMP at 1080p30 with NVIDIA H.264. These are medians of three 60-second runs per app on one Windows laptop.
+[Phoenix Live c883251](https://github.com/mohamedelbanna576/phoenix-live/commit/c88325158cae395571385e136746a7c3d37249a5) and OBS Studio 33.0.3 streamed the same moving video and logo to a local RTMP receiver at 1080p30. Both delivered 1,800 video frames per minute in all measured runs. These are medians from three one-minute runs per app on one laptop.
 
-| Metric | Phoenix Live 0.4.1 | OBS Studio 33.0.3 |
+| Metric | Phoenix Live development | OBS Studio 33.0.3 |
 | --- | ---: | ---: |
-| CPU time across 20 logical processors | 2.92% | 1.28% |
-| CPU relative to one logical processor | 58.5% | 25.6% |
-| Resident memory | 198.9 MiB | 374.4 MiB |
-| Private memory | 270.6 MiB | 415.2 MiB |
-| GPU engine time | 315.9 ms/s | 355.3 ms/s |
-| Received video frames in 60 seconds | 1800 | 1800 |
+| CPU across 20 logical processors | 1.05% | 1.17% |
+| CPU relative to one logical processor | 21.0% | 23.4% |
+| Resident memory | 172.2 MiB | 367.6 MiB |
+| Private memory | 298.1 MiB | 417.6 MiB |
+| GPU engine time | 291.0 ms/s | 372.3 ms/s |
+| Sampled SSIM | 0.99036 | 0.98870 |
+| Sampled PSNR | 39.70 dB | 39.52 dB |
 
-[Method, limitations and per-run results](docs/PERFORMANCE.md) · [Raw measurements](docs/benchmark-windows.json)
+Phoenix used 0.12 percentage points less total CPU and about 53% less resident memory at the median. Encoder presets differ. Picture scores cover 18 matched crops per app. Games, web overlays, replay and extra audio inputs were off.
+
+[Method and individual runs](docs/PERFORMANCE.md) · [Measurement data](docs/benchmark-windows-c883251.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
 
 ## Build from source
 

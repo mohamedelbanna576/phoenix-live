@@ -1,16 +1,21 @@
-//! Windows BGRA software/CPU compositor for Phoenix Live.
+//! Windows Direct3D 11 GPU compositor with automatic CPU BGRA fallback.
 //!
 //! Renders all scene layers (displays, windows, cameras, videos, images, colors,
 //! text, countdowns, chat feed, featured chat highlight, Twitch alerts) with
-//! crop, contain scaling, opacity, rounded corners, borders, and transitions
-//! into top-down 32-bit BGRA `PixelBuffer` frames for both live preview and H.264 encoding.
+//! crop, contain scaling, opacity, rounded corners, borders, drop shadows,
+//! video filters, and transitions directly on the shared studio D3D11 GPU device.
+//! Falls back transparently to CPU BGRA rasterization if D3D11 is disabled or unavailable.
 
 use super::sys::PixelBuffer;
 use crate::config::{
     ChatFeed, ChatHighlight, ChatMessage, ChatOverlayStyle, Countdown, CountdownFont,
-    CountdownWeight, Mask, Scene, Source, SourceKind, TwitchAlert, TwitchAlertEvent,
-    TwitchAlertStyle, contain,
+    CountdownWeight, Effects, KeyMode, Mask, Scene, Source, SourceKind, TransitionKind,
+    TwitchAlert, TwitchAlertEvent, TwitchAlertStyle, contain,
 };
+use platform::d3d_compositor::{
+    D3dCompositor, GpuLayer, GpuLayerFilters, GpuLayerShape, GpuLayerSource, GpuTransitionKind,
+};
+use platform::d3d_device::{D3dStudioDevice, gpu_acceleration_enabled};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -33,6 +38,7 @@ struct Shape {
     radius: f32,
     border: f32,
     border_rgb: u32,
+    shadow: bool,
 }
 
 #[derive(Clone)]
@@ -44,7 +50,11 @@ pub struct Layer {
     h: f32,
     opacity: f32,
     region: [f32; 4],
+    rotation_deg: f32,
+    flip_h: bool,
+    flip_v: bool,
     shape: Option<Shape>,
+    filters: GpuLayerFilters,
 }
 
 const FULL_REGION: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -58,13 +68,25 @@ pub enum Target {
 #[derive(Clone)]
 pub struct MetalResources {
     pub adapter_name: String,
+    pub studio: Option<Arc<D3dStudioDevice>>,
 }
 
 impl MetalResources {
     pub fn prepare() -> Option<Self> {
+        if gpu_acceleration_enabled() {
+            match D3dStudioDevice::shared() {
+                Ok(studio) => {
+                    let adapter_name = studio.adapter_name().to_string();
+                    return Some(Self { adapter_name, studio: Some(studio) });
+                }
+                Err(err) => {
+                    log::warn!("Direct3D 11 studio device unavailable; falling back to CPU compositor: {err:#}");
+                }
+            }
+        }
         let adapter_name = platform::gpu_win::primary_adapter_name()
             .unwrap_or_else(|| "DirectX / Windows Graphics".to_string());
-        Some(Self { adapter_name })
+        Some(Self { adapter_name, studio: None })
     }
 }
 
@@ -85,7 +107,33 @@ struct LayerKey {
     rect_bits: [u32; 4],
     opacity_bits: u32,
     region_bits: [u32; 4],
-    shape_bits: Option<(u32, u32, u32)>,
+    transform_bits: (u32, bool, bool),
+    shape_bits: Option<(u32, u32, u32, bool)>,
+    filter_bits: [u32; 11],
+}
+
+fn filters_from_effects(fx: &Effects) -> GpuLayerFilters {
+    let key_mode = match fx.key_mode {
+        KeyMode::None => 0,
+        KeyMode::Chroma => 1,
+        KeyMode::Color => 2,
+        KeyMode::Luma => 3,
+    };
+    GpuLayerFilters {
+        brightness: fx.brightness,
+        contrast: fx.contrast,
+        saturation: fx.saturation,
+        gamma: fx.gamma,
+        hue_deg: fx.hue_deg,
+        sharpen: fx.sharpen,
+        key_mode,
+        key_rgb: fx.key_rgb,
+        key_similarity: fx.key_similarity,
+        key_smoothness: fx.key_smoothness,
+        key_spill: fx.key_spill,
+        luma_min: fx.key_similarity,
+        luma_max: 1.0,
+    }
 }
 
 fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
@@ -96,6 +144,7 @@ fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
                 LayerContent::Color(rgb) => (true, u64::from(*rgb)),
                 LayerContent::Frame(buf) => (false, buf.id()),
             };
+            let f = l.filters;
             LayerKey {
                 id_or_color,
                 is_color,
@@ -107,14 +156,57 @@ fn layer_keys(layers: &[Layer]) -> Vec<LayerKey> {
                     l.region[2].to_bits(),
                     l.region[3].to_bits(),
                 ],
-                shape_bits: l.shape.map(|s| (s.radius.to_bits(), s.border.to_bits(), s.border_rgb)),
+                transform_bits: (l.rotation_deg.to_bits(), l.flip_h, l.flip_v),
+                shape_bits: l.shape.map(|s| (s.radius.to_bits(), s.border.to_bits(), s.border_rgb, s.shadow)),
+                filter_bits: [
+                    f.brightness.to_bits(),
+                    f.contrast.to_bits(),
+                    f.saturation.to_bits(),
+                    f.gamma.to_bits(),
+                    f.hue_deg.to_bits(),
+                    f.sharpen.to_bits(),
+                    f.key_mode,
+                    f.key_rgb,
+                    f.key_similarity.to_bits(),
+                    f.key_smoothness.to_bits(),
+                    f.key_spill.to_bits(),
+                ],
             }
+        })
+        .collect()
+}
+
+fn to_gpu_layers(layers: &[Layer]) -> Vec<GpuLayer<'_>> {
+    layers
+        .iter()
+        .map(|l| GpuLayer {
+            source: match &l.content {
+                LayerContent::Color(rgb) => GpuLayerSource::Color(*rgb),
+                LayerContent::Frame(buf) => GpuLayerSource::Frame(buf),
+            },
+            x: l.x,
+            y: l.y,
+            w: l.w,
+            h: l.h,
+            opacity: l.opacity,
+            region: l.region,
+            rotation_deg: l.rotation_deg,
+            flip_h: l.flip_h,
+            flip_v: l.flip_v,
+            shape: l.shape.map(|s| GpuLayerShape {
+                radius: s.radius,
+                border_width: s.border,
+                border_rgb: s.border_rgb,
+                shadow: s.shadow,
+            }),
+            filters: l.filters,
         })
         .collect()
 }
 
 pub struct Compositor {
     metal: MetalResources,
+    gpu: Option<D3dCompositor>,
     canvas: (u32, u32),
     pub chat_rect: Option<(f32, f32, f32, f32)>,
     pub native_sizes: HashMap<u64, (f32, f32)>,
@@ -132,8 +224,19 @@ pub struct Compositor {
 
 impl Compositor {
     pub fn new(metal: MetalResources) -> Self {
+        let gpu = metal.studio.as_ref().and_then(|studio| match D3dCompositor::new(Arc::clone(studio)) {
+            Ok(c) => {
+                log::info!("Direct3D 11 GPU compositor active on {}", c.adapter_name());
+                Some(c)
+            }
+            Err(err) => {
+                log::warn!("Direct3D 11 GPU compositor init failed; falling back to CPU: {err:#}");
+                None
+            }
+        });
         Self {
             metal,
+            gpu,
             canvas: (1920, 1080),
             chat_rect: None,
             native_sizes: HashMap::new(),
@@ -151,7 +254,52 @@ impl Compositor {
     }
 
     pub fn renderer(&self) -> super::gpu::Renderer {
-        super::gpu::Renderer::Metal { name: self.metal.adapter_name.clone(), registry_id: 0 }
+        let registry_id = if self.gpu.is_some() {
+            self.metal.studio.as_ref().map_or(1, |s| s.adapter_luid().max(1))
+        } else {
+            0
+        };
+        super::gpu::Renderer::Metal { name: self.metal.adapter_name.clone(), registry_id }
+    }
+
+    /// Enables or disables Direct3D 11 GPU compositing at runtime (returns true if changed).
+    pub fn set_gpu_enabled(&mut self, enabled: bool) -> bool {
+        let effective = enabled && gpu_acceleration_enabled();
+        if effective && self.gpu.is_none() {
+            if let Ok(studio) = D3dStudioDevice::shared()
+                && let Ok(comp) = D3dCompositor::new(Arc::clone(&studio))
+            {
+                log::info!("Direct3D 11 GPU compositor enabled on {}", comp.adapter_name());
+                self.metal.adapter_name = studio.adapter_name().to_string();
+                self.metal.studio = Some(studio);
+                self.gpu = Some(comp);
+                self.last_render = None;
+                return true;
+            }
+        } else if !effective && self.gpu.is_some() {
+            log::info!("Direct3D 11 GPU compositor disabled; using CPU BGRA fallback");
+            self.gpu = None;
+            self.last_render = None;
+            return true;
+        }
+        false
+    }
+
+    fn recover_gpu_if_removed(&mut self) {
+        if let Some(gpu) = &self.gpu
+            && gpu.is_device_removed()
+        {
+            log::warn!("D3D11 compositor detected GPU device removal; recreating device");
+            self.gpu = None;
+            D3dStudioDevice::invalidate_shared();
+            if let Ok(studio) = D3dStudioDevice::shared()
+                && let Ok(comp) = D3dCompositor::new(Arc::clone(&studio))
+            {
+                self.metal.adapter_name = studio.adapter_name().to_string();
+                self.metal.studio = Some(studio);
+                self.gpu = Some(comp);
+            }
+        }
     }
 
     pub fn set_canvas(&mut self, width: u32, height: u32) {
@@ -162,7 +310,14 @@ impl Compositor {
         }
     }
 
-    pub fn release_unused_pools(&mut self, _program: bool, _preview: bool) {}
+    pub fn release_unused_pools(&mut self, program: bool, preview: bool) {
+        if !program && !preview {
+            self.last_render = None;
+            if let Some(gpu) = &mut self.gpu {
+                gpu.release_pools();
+            }
+        }
+    }
 
     pub fn finish_transition(&self) {}
 
@@ -224,7 +379,11 @@ impl Compositor {
                         h: source.h,
                         opacity: source.opacity,
                         region: FULL_REGION,
+                        rotation_deg: source.effects.rotation_deg,
+                        flip_h: source.effects.flip_h,
+                        flip_v: source.effects.flip_v,
                         shape: shape_for(source, source.w, source.h),
+                        filters: filters_from_effects(&source.effects),
                     });
                 }
                 SourceKind::Image { path } => {
@@ -275,7 +434,11 @@ impl Compositor {
                             h,
                             opacity: source.opacity,
                             region: FULL_REGION,
+                            rotation_deg: 0.0,
+                            flip_h: false,
+                            flip_v: false,
                             shape: None,
+                            filters: GpuLayerFilters::default(),
                         });
                     }
                 }
@@ -290,7 +453,11 @@ impl Compositor {
                             h: source.h,
                             opacity: source.opacity,
                             region: FULL_REGION,
+                            rotation_deg: 0.0,
+                            flip_h: false,
+                            flip_v: false,
                             shape: None,
+                            filters: GpuLayerFilters::default(),
                         });
                     }
                 }
@@ -308,13 +475,18 @@ impl Compositor {
                             h,
                             opacity: source.opacity,
                             region: FULL_REGION,
+                            rotation_deg: 0.0,
+                            flip_h: false,
+                            flip_v: false,
                             shape: None,
+                            filters: GpuLayerFilters::default(),
                         };
                         self.twitch_layers = Some(TwitchLayers { layers: vec![layer], preview_only: alert.test });
                     }
                 }
                 SourceKind::Display { .. }
                 | SourceKind::Window { .. }
+                | SourceKind::Game { .. }
                 | SourceKind::Camera { .. }
                 | SourceKind::Video { .. }
                 | SourceKind::Browser(_) => {
@@ -413,10 +585,39 @@ impl Compositor {
             self.last_render = Some((keys, (dw, dh), norm_preview, buffer.clone(), preview.clone()));
             return Some(PendingRender { buffer, preview });
         }
-        let buffer = rasterize_layers(layers, self.canvas, (dw, dh))?;
+        self.recover_gpu_if_removed();
+        if self.gpu.is_some() {
+            let gpu_layers = to_gpu_layers(layers);
+            let canvas = self.canvas;
+            let result = if let Some(gpu) = &mut self.gpu {
+                match target {
+                    Target::Program => gpu.render_program(&gpu_layers, canvas, (dw, dh), norm_preview),
+                    Target::Preview(..) => gpu.render_preview_only(&gpu_layers, canvas, (dw, dh)).map(|b| (b, None)),
+                }
+            } else {
+                unreachable!()
+            };
+            match result {
+                Ok((buffer, preview)) => {
+                    // Don't retain a strong clone of `preview` so the UI can take ownership
+                    // with zero extra full-frame copy via `Arc::try_unwrap`.
+                    self.last_render = Some((keys, (dw, dh), None, buffer.clone(), None));
+                    return Some(PendingRender { buffer, preview });
+                }
+                Err(err) => {
+                    log::warn!("D3D11 render failed; falling back to CPU rasterizer: {err:#}");
+                    self.gpu = None;
+                }
+            }
+        }
+
+        let buffer = deferred_program(layers, target, self.canvas)
+            .or_else(|| rasterize_layers(layers, self.canvas, (dw, dh)))?;
         let preview = norm_preview.and_then(|(pw, ph)| {
             if pw == dw && ph == dh {
                 Some(buffer.clone())
+            } else if buffer.is_layered() {
+                rasterize_layers(layers, self.canvas, (pw, ph))
             } else {
                 scale_bgra(&buffer, pw as usize, ph as usize)
             }
@@ -426,15 +627,17 @@ impl Compositor {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn render_transition(
         &mut self,
         first: &[Layer],
         second: Option<&[Layer]>,
         opacity: f32,
+        kind: TransitionKind,
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
-        let pending = self.submit_transition(first, second, opacity, target, preview_size)?;
+        let pending = self.submit_transition(first, second, opacity, kind, target, preview_size)?;
         self.complete_render(pending)
     }
 
@@ -443,6 +646,7 @@ impl Compositor {
         first: &[Layer],
         second: Option<&[Layer]>,
         opacity: f32,
+        kind: TransitionKind,
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<PendingRender> {
@@ -450,18 +654,51 @@ impl Compositor {
             Target::Program => self.canvas,
             Target::Preview(pw, ph) => (pw.max(16) & !1, ph.max(16) & !1),
         };
+        let norm_preview = preview_size.map(|(pw, ph)| ((pw.max(16) & !1).min(dw), (ph.max(16) & !1).min(dh)));
+        self.recover_gpu_if_removed();
+        if self.gpu.is_some() {
+            let first_gpu = to_gpu_layers(first);
+            let second_gpu = second.map(to_gpu_layers);
+            let gpu_kind = if second.is_none() {
+                GpuTransitionKind::FadeToBlack
+            } else {
+                match kind {
+                    TransitionKind::SwipeLeft => GpuTransitionKind::SwipeLeft,
+                    TransitionKind::SwipeRight => GpuTransitionKind::SwipeRight,
+                    TransitionKind::SlideLeft => GpuTransitionKind::SlideLeft,
+                    TransitionKind::SlideRight => GpuTransitionKind::SlideRight,
+                    TransitionKind::LumaWipe => GpuTransitionKind::LumaWipe,
+                    TransitionKind::FadeToBlack => GpuTransitionKind::FadeToBlack,
+                    TransitionKind::Fade | TransitionKind::Cut => GpuTransitionKind::Fade,
+                }
+            };
+            let cpu_only = matches!(target, Target::Preview(..));
+            let res = self.gpu.as_mut().unwrap().render_transition(
+                &first_gpu,
+                second_gpu.as_deref(),
+                opacity.clamp(0.0, 1.0),
+                gpu_kind,
+                self.canvas,
+                (dw, dh),
+                norm_preview,
+                cpu_only,
+            );
+            match res {
+                Ok((buffer, preview)) => return Some(PendingRender { buffer, preview }),
+                Err(err) => {
+                    log::warn!("D3D11 transition failed; falling back to CPU: {err:#}");
+                    self.gpu = None;
+                }
+            }
+        }
         let a = rasterize_layers(first, self.canvas, (dw, dh))?;
         let buffer = if let Some(second_layers) = second {
             let b = rasterize_layers(second_layers, self.canvas, (dw, dh))?;
-            blend_buffers(&a, &b, opacity.clamp(0.0, 1.0))?
+            transition_buffers(&a, &b, opacity.clamp(0.0, 1.0), kind)?
         } else {
             scale_opacity(&a, opacity.clamp(0.0, 1.0))?
         };
-        let preview = preview_size.and_then(|(pw, ph)| {
-            let pw = (pw.max(16) & !1).min(dw);
-            let ph = (ph.max(16) & !1).min(dh);
-            scale_bgra(&buffer, pw as usize, ph as usize)
-        });
+        let preview = norm_preview.and_then(|(pw, ph)| scale_bgra(&buffer, pw as usize, ph as usize));
         Some(PendingRender { buffer, preview })
     }
 
@@ -478,14 +715,24 @@ impl Compositor {
             h: self.canvas.1 as f32,
             opacity,
             region: FULL_REGION,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
             shape: None,
+            filters: GpuLayerFilters::default(),
         }
     }
 
     pub fn render_preview_from_output(&mut self, output: &PixelBuffer, pw: u32, ph: u32) -> Option<PixelBuffer> {
-        let pw = (pw.max(16) & !1) as usize;
-        let ph = (ph.max(16) & !1) as usize;
-        if output.width() == pw && output.height() == ph {
+        let pw = pw.max(16) & !1;
+        let ph = ph.max(16) & !1;
+        if let Some(gpu) = &mut self.gpu
+            && let Ok(prev) = gpu.downscale_to_cpu_preview(output, pw, ph)
+        {
+            return Some(prev);
+        }
+        let (pw, ph) = (pw as usize, ph as usize);
+        if output.width() == pw && output.height() == ph && !output.is_gpu() {
             return Some(output.clone());
         }
         scale_bgra(output, pw, ph)
@@ -534,10 +781,15 @@ fn shape_for(source: &Source, w: f32, h: f32) -> Option<Shape> {
         Mask::Rounded => source.effects.radius.min(w.min(h) * 0.5),
         Mask::Circle => w.min(h) * 0.5,
     };
-    if radius <= 0.0 && source.effects.border_width <= 0.0 {
+    if radius <= 0.0 && source.effects.border_width <= 0.0 && !source.effects.shadow {
         return None;
     }
-    Some(Shape { radius, border: source.effects.border_width, border_rgb: source.effects.border_rgb })
+    Some(Shape {
+        radius,
+        border: source.effects.border_width,
+        border_rgb: source.effects.border_rgb,
+        shadow: source.effects.shadow,
+    })
 }
 
 fn push_fitted(layers: &mut Vec<Layer>, source: &Source, buf: PixelBuffer) {
@@ -553,7 +805,11 @@ fn push_fitted(layers: &mut Vec<Layer>, source: &Source, buf: PixelBuffer) {
         h,
         opacity: source.opacity,
         region,
+        rotation_deg: source.effects.rotation_deg,
+        flip_h: source.effects.flip_h,
+        flip_v: source.effects.flip_v,
         shape: shape_for(source, w, h),
+        filters: filters_from_effects(&source.effects),
     });
 }
 
@@ -726,6 +982,24 @@ fn blit_over(dst: &mut [u8], dw: usize, dh: usize, src: &PixelBuffer, ox: usize,
             }
         }
     }
+}
+
+fn deferred_program(layers: &[Layer], target: Target, canvas: (u32, u32)) -> Option<PixelBuffer> {
+    if target != Target::Program || layers.len() < 2 || !gpu_acceleration_enabled() {
+        return None;
+    }
+    let mut rects = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let LayerContent::Frame(frame) = &layer.content else { return None };
+        if layer.opacity != 1.0 || layer.region != FULL_REGION || layer.shape.is_some()
+            || layer.x < 0.0 || layer.y < 0.0 || layer.x.fract() != 0.0 || layer.y.fract() != 0.0
+            || layer.w != frame.width() as f32 || layer.h != frame.height() as f32 {
+            return None;
+        }
+        rects.push((frame.clone(), layer.x as usize, layer.y as usize));
+    }
+    let buffer = PixelBuffer::opaque_layers(rects)?;
+    ((buffer.width(), buffer.height()) == (canvas.0 as usize, canvas.1 as usize)).then_some(buffer)
 }
 
 fn rasterize_layers(layers: &[Layer], canvas: (u32, u32), out_size: (u32, u32)) -> Option<PixelBuffer> {
@@ -965,6 +1239,74 @@ fn scale_bgra(src: &PixelBuffer, dw: usize, dh: usize) -> Option<PixelBuffer> {
     PixelBuffer::new_bgra(dw, dh, dst)
 }
 
+/// Match the directional and luma transitions when the hardware compositor is unavailable.
+fn transition_buffers(a: &PixelBuffer, b: &PixelBuffer, t: f32, kind: TransitionKind) -> Option<PixelBuffer> {
+    use TransitionKind::*;
+    if t <= 0.0 { return Some(a.clone()); }
+    if t >= 1.0 { return Some(b.clone()); }
+    if !matches!(kind, SlideLeft | SlideRight | SwipeLeft | SwipeRight | LumaWipe) {
+        return blend_buffers(a, b, t);
+    }
+    let (w, h) = (a.width(), a.height());
+    if (w, h) != (b.width(), b.height()) { return None; }
+    let (ad, bd) = (a.bgra(), b.bgra());
+    let pitch = w * 4;
+    let mut out = vec![0; pitch * h];
+    let shift = (t * w as f32).round() as usize * 4;
+    let edge = t * 1.08 - 0.04;
+    let weight = |coord: f32| {
+        let u = ((edge + 0.04 - coord) / 0.08).clamp(0.0, 1.0);
+        (u * u * (3.0 - 2.0 * u) * 255.0).round() as u32
+    };
+    let weights: Vec<_> = (0..w).map(|x| {
+        let u = (x as f32 + 0.5) / w as f32;
+        weight(if kind == SwipeLeft { 1.0 - u } else { u })
+    }).collect();
+    for (y, dst) in out.chunks_exact_mut(pitch).enumerate() {
+        let ar = ad.get(y * a.stride()..y * a.stride() + pitch)?;
+        let br = bd.get(y * b.stride()..y * b.stride() + pitch)?;
+        match kind {
+            SlideLeft => {
+                dst[..pitch-shift].copy_from_slice(&ar[shift..]);
+                dst[pitch-shift..].copy_from_slice(&br[..shift]);
+            }
+            SlideRight => {
+                dst[..shift].copy_from_slice(&br[pitch-shift..]);
+                dst[shift..].copy_from_slice(&ar[..pitch-shift]);
+            }
+            _ => for (x, px) in dst.chunks_exact_mut(4).enumerate() {
+                let i = x * 4;
+                let alpha = if kind == LumaWipe {
+                    weight((ar[i] as f32 * 0.0722 + ar[i+1] as f32 * 0.7152 + ar[i+2] as f32 * 0.2126) / 255.0)
+                } else { weights[x] };
+                for c in 0..3 {
+                    px[c] = ((ar[i+c] as u32 * (255-alpha) + br[i+c] as u32 * alpha + 127) / 255) as u8;
+                }
+                px[3] = 255;
+            },
+        }
+    }
+    PixelBuffer::new_bgra(w, h, out)
+}
+
+#[test]
+fn software_transitions_preserve_direction_and_endpoints() {
+    use TransitionKind::*;
+    let a = PixelBuffer::solid(32, 16, 0).unwrap();
+    let b = PixelBuffer::solid(32, 16, 0xffffff).unwrap();
+    for kind in [SlideLeft, SlideRight, SwipeLeft, SwipeRight, LumaWipe] {
+        assert_eq!(transition_buffers(&a, &b, 0.0, kind).unwrap(), a);
+        assert_eq!(transition_buffers(&a, &b, 1.0, kind).unwrap(), b);
+        let frame = transition_buffers(&a, &b, 0.5, kind).unwrap();
+        let ends = (frame.bgra()[0], frame.bgra()[31 * 4]);
+        match kind {
+            SlideLeft | SwipeLeft => assert_eq!(ends, (0, 255)),
+            LumaWipe => assert_eq!(ends, (255, 255)),
+            _ => assert_eq!(ends, (255, 0)),
+        }
+    }
+}
+
 fn blend_buffers(a: &PixelBuffer, b: &PixelBuffer, t: f32) -> Option<PixelBuffer> {
     let (w, h) = (a.width(), a.height());
     let ad = a.bgra();
@@ -1000,7 +1342,7 @@ fn scale_opacity(a: &PixelBuffer, opacity: f32) -> Option<PixelBuffer> {
 #[cfg(test)]
 #[test]
 fn preview_resizing_preserves_program_and_canvas_changes_invalidate_it() {
-    let mut compositor = Compositor::new(MetalResources { adapter_name: "test".into() });
+    let mut compositor = Compositor::new(MetalResources { adapter_name: "test".into(), studio: None });
     compositor.set_canvas(64, 32);
     let layer = compositor.full_layer(PixelBuffer::solid(64, 32, 0x1199de).unwrap(), 1.0);
     let layers = [layer];
@@ -1014,6 +1356,29 @@ fn preview_resizing_preserves_program_and_canvas_changes_invalidate_it() {
     let d = compositor.submit_frame(&layers, Target::Preview(32, 16), None).unwrap();
     assert!(!c.buffer.ptr_eq(&d.buffer));
     assert_eq!(&d.buffer.bgra()[124..128], &[0, 0, 0, 255]);
+}
+
+#[cfg(test)]
+#[test]
+fn d3d11_compositor_renders_gpu_program_and_preview_resizes() {
+    let Some(res) = MetalResources::prepare() else { return };
+    if res.studio.is_none() {
+        return;
+    }
+    let mut compositor = Compositor::new(res);
+    compositor.set_canvas(128, 64);
+    let layer = compositor.full_layer(PixelBuffer::solid(128, 64, 0x1199de).unwrap(), 1.0);
+    let layers = [layer];
+    let a = compositor.submit_frame(&layers, Target::Program, Some((64, 32))).unwrap();
+    assert!(a.buffer.is_gpu());
+    let b = compositor.submit_frame(&layers, Target::Program, Some((96, 48))).unwrap();
+    assert!(a.buffer.ptr_eq(&b.buffer));
+    let pv = b.preview.unwrap();
+    assert!(!pv.is_gpu());
+    assert_eq!((pv.width(), pv.height()), (96, 48));
+    assert!(pv.bgra()[0].abs_diff(0xde) <= 3);
+    assert!(pv.bgra()[1].abs_diff(0x99) <= 3);
+    assert!(pv.bgra()[2].abs_diff(0x11) <= 3);
 }
 
 #[cfg(test)]

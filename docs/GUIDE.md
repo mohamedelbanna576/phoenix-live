@@ -14,6 +14,8 @@ macOS asks for camera, microphone and screen recording permission the first time
 | --- | --- | --- |
 | `Ctrl+Shift+S` | `⇧⌘S` | Start / stop streaming |
 | `Ctrl+Shift+R` | `⇧⌘R` | Start / stop recording |
+| `Ctrl+Shift+B` | `⇧⌘B` | Start / stop replay buffering (development) |
+| `Ctrl+Shift+P` | `⇧⌘P` | Save a replay (development) |
 | `Ctrl+1` … `Ctrl+9` | `⌘1` … `⌘9` | Switch scene |
 | `Ctrl+,` | `⌘,` | Settings |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | `⌘Z` / `⇧⌘Z` | Undo / redo |
@@ -61,8 +63,25 @@ Turn it on in **Settings → Video** (1080×1920, 720×1280 or 4:5). It has its 
 
 - **Effects** for any source with an image: rounded or circular mask, border, shadow and **background removal** for cameras on macOS (no green screen).
 - **Scenes** switch with a cut, fade or fade through black, from 150 ms to 1.5 s.
-- **Browser source (macOS)** supports any `http(s)` URL or local HTML file, with a transparent background and custom CSS, at 10–60 fps. It only runs while visible in some scene. Page audio is not captured. On Windows, use **Window capture** with a browser window.
+- **Browser source** accepts HTTP(S) pages and local HTML files. Set width, height, target frame rate and custom CSS. Page audio stays muted. Windows development builds use the WebView2 Runtime and isolated temporary profiles. Use trusted overlays only. Browser URLs may contain tokens, so keep your configuration private.
+- **Game capture (windowed)** on Windows uses Windows Graphics Capture. Open a windowed or borderless game, select it from the source picker and choose whether to include the cursor. The picker omits ambiguous matches. After restart, the executable path and window title must both match. If the game changes title between launches, select it again.
+- **Fullscreen game (monitor)** on Windows captures the entire monitor while the selected game has focus and its client area fills the screen. Start the game first, switch to Phoenix, add the source, choose the game and switch back. A minimized game can appear in the picker. The preview can be blank while you configure it. The preflight warning explains that lower layers remain visible until you return to the game. Make a short local recording and check it before streaming.
+- **Privacy** — notifications, overlays and other visible windows on that monitor can be captured. Disable notifications and hide private overlays. When Phoenix detects focus loss it clears the game layer, revealing any sources below. Use a safe background and keep unrelated screen sources out of the scene.
+- If the game stays blank, check that the game is in the foreground and fills one display. Re-select it if the title or executable changed after restart. If the game or driver restricts duplication, try borderless mode with **Game capture (windowed)**. See [Windows test coverage](WINDOWS-STUDIO.md#fullscreen-games).
+
 - **Screen captures leave out macOS notifications** (banners and Notification Center), so a private message never shows up on stream or in a recording. You still see them. Turn it off in Settings → General.
+
+## Audio in the development build
+
+On Windows, open **Settings → Audio**, enable system audio and choose **Application**. Select **Entire desktop** for default output or choose a windowed process and its children. Windows process loopback requires build 20348 or newer. Phoenix stores the executable path locally. If it cannot identify a unique process when connecting, it waits silently. Keep the window open. Microphone and media sources still mix independently.
+
+Under **Microphone filters**, start with the gate off and all three EQ controls at 0 dB. Set the threshold just above your background level. Enable the 2:1 expander for softer attenuation below the threshold. The bands cross over at 200 Hz and 4 kHz. Watch the meter for clipping when boosting a band.
+
+## Replay in the development build
+
+Open **Settings → Recording → Replay buffer**. Set duration and encoded packet memory limit, then press **Start**. Buffering uses the recording encoder even when offline. The defaults are 30 seconds and 128 MiB. The limit can shorten clips at high bitrates. Clips start at a keyframe, so duration can vary.
+
+Press **Save replay** in Controls to write an MP4 to the recording folder. Wait for the success notification before opening it. Each buffer supports one save at a time. Saving temporarily retains a copy of the packet references. Stopping the buffer discards unsaved content. Shortcuts apply while Phoenix has focus.
 
 ## Recording
 

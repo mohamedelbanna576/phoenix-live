@@ -1,5 +1,72 @@
 # Phoenix Live vs OBS Studio on Windows
 
+## Latest development build · 16 December 2026
+
+[Phoenix c883251](https://github.com/mohamedelbanna576/phoenix-live/commit/c88325158cae395571385e136746a7c3d37249a5) ran against OBS Studio 33.0.3 on an i7-13700H and RTX 4060 Laptop GPU. Both used preview, the same MJPEG/PCM test pattern and 96 px logo, local RTMP, 1080p30 H.264 High, 6,000 kbps CBR, two-second keyframes, zero B-frames and 160 kbps stereo AAC at 48 kHz. Phoenix used D3D11 and NVIDIA Media Foundation. OBS used NVENC P5 with quarter-resolution multipass and lookahead off. An exact preset match is unavailable. Replay, application capture and extra inputs stayed off.
+
+Each measurement followed ten seconds of warm-up and lasted one minute. The table follows execution order. Analysis of an earlier capture overlapped the first Phoenix attempt (1.14% total CPU). Its [metrics are retained](benchmark-windows-c883251.json) separately. Run 1 was repeated after run 6.
+
+| Run | App | CPU (one core) | CPU (total) | RSS MiB | Private MiB | GPU ms/s | Video kbps |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | obs | 28.2% | 1.41% | 365.6 | 416.3 | 419.5 | 6000.0 |
+| 3 | obs | 23.4% | 1.17% | 367.6 | 417.6 | 372.3 | 5999.8 |
+| 4 | phoenix | 19.6% | 0.98% | 100.0 | 296.5 | 291.0 | 5998.0 |
+| 5 | phoenix | 21.0% | 1.05% | 174.7 | 300.8 | 275.3 | 5998.1 |
+| 6 | obs | 23.4% | 1.17% | 368.4 | 418.4 | 323.8 | 5999.8 |
+| 1 | phoenix | 21.5% | 1.08% | 172.2 | 298.1 | 297.8 | 5997.5 |
+
+Median total CPU was 1.05% vs 1.17%, resident memory 172.2 vs 367.6 MiB and private memory 298.1 vs 417.6 MiB. Phoenix used more threads (70.3 vs 48.6). Run 4 had unusually low resident memory at 100 MiB. Its private allocation was comparable to the other two runs. All three are included. GPU engine time sums concurrent engines. Every run delivered 1,800 video frames, with a maximum gap of 34 ms. FFmpeg found no freezes or silent intervals of at least 500 ms. CPU varies across sessions as the earlier results show.
+
+### Sampled image fidelity
+
+| Median of 18 crops per app | Phoenix | OBS |
+| --- | ---: | ---: |
+| SSIM | 0.99036 | 0.98870 |
+| PSNR | 39.70 dB | 39.52 dB |
+
+The [frame comparison](../scripts/compare-frames.py) takes the source frames at 20, 28, 36, 44, 52 and 60 seconds. It matches each to the nearest 96 × 46 luma thumbnail in the measurement window, checking that playback offsets stay within 100 ms of one another. This compensates for different playback start times. It converts full-range BT.601 MJPEG to limited BT.709 and compares the 1920 × 928 area below the logo with FFmpeg. Higher scores mean closer agreement on these samples. Nearest-frame selection favors close matches and can miss stutters. These small differences cannot establish a perceptual winner.
+
+## After the BT.709 fix · 16 December 2026
+
+[Release build 10047ef](https://github.com/mohamedelbanna576/phoenix-live/commit/10047ef1a109949f550b4175b2b646644b805b06) repeated the six runs below against OBS Studio 33.0.3 on the same i7-13700H / RTX 4060 laptop. The [data and hashes](benchmark-windows-10047ef.json) identify the exact inputs. Both used a moving MJPEG/PCM AVI and logo, preview on, local RTMP, 1080p30 NVIDIA H.264 High at 6,000 kbps CBR, a two-second GOP, zero B-frames and 48 kHz stereo AAC at 160 kbps. The first ten seconds were excluded. Each sample lasted one minute. Phoenix used D3D11 and Media Foundation. OBS used NVENC P5 with quarter-resolution multipass. Internal presets cannot be matched exactly.
+
+| Run | App | CPU (one core) | CPU (total) | RSS MiB | Private MiB | GPU ms/s | Video kbps |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | phoenix | 30.2% | 1.51% | 170.1 | 296.3 | 169.9 | 5993.7 |
+| 2 | obs | 38.1% | 1.91% | 367.7 | 423.7 | 410.4 | 6000.0 |
+| 3 | obs | 27.4% | 1.37% | 361.9 | 414.5 | 447.1 | 6000.0 |
+| 4 | phoenix | 24.8% | 1.24% | 170.8 | 300.4 | 277.5 | 5999.8 |
+| 5 | phoenix | 25.1% | 1.26% | 170.9 | 296.4 | 274.6 | 6000.2 |
+| 6 | obs | 31.1% | 1.55% | 367.4 | 417.6 | 305.5 | 6000.0 |
+
+Median CPU across 20 logical processors was 1.26% for Phoenix and 1.55% for OBS. The ranges overlapped and both medians increased since the earlier session. Median RSS was 170.8 vs 367.4 MiB, private memory 296.4 vs 417.6 MiB and thread count 71.7 vs 48. GPU engine time sums activity across engines and can include concurrent work.
+
+All six runs delivered 1,800 video frames with a maximum gap of 34 ms. FFmpeg found zero freezes or silent intervals of 500 ms or longer. FFprobe reported limited BT.709 in runs 1 and 2. At 18 seconds the 64 × 64 red patch at (180, 850) measured YUV 63/103/240 vs 62/102/240. This spot check confirms a smaller color discrepancy. Overall image quality, games, browser overlays, replay and application audio remain outside this workload.
+
+## Before the BT.709 fix · 16 December 2026
+
+[Phoenix 1750b33](https://github.com/mohamedelbanna576/phoenix-live/commit/1750b33c376d498641232462beaf1b652160532b) was compiled with the locked release profile and D3D11 enabled. OBS Studio 33.0.3 ran in a separate portable installation. The same MJPEG/PCM AVI and 96 × 96 logo, preview enabled, fed a local RTMP receiver on the i7-13700H and RTX 4060 Laptop GPU. The [run data](benchmark-windows-studio.json) includes SHA-256 hashes.
+
+Each run had 10 seconds of warm-up and 60 seconds of measurement. Both applications used 1080p30, NVIDIA H.264 High, 6,000 kbps CBR, two-second keyframes, zero B-frames and 160 kbps stereo AAC at 48 kHz. Phoenix logged a hardware NVIDIA Media Foundation transform with direct DXGI input. OBS logged NVENC P5 with quarter-resolution multipass and lookahead off. Media Foundation does not expose an exact equivalent preset.
+
+| Run | App | CPU (one core) | CPU (total) | RSS MiB | Private MiB | GPU ms/s | Video kbps |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | phoenix | 19.8% | 0.99% | 171.6 | 294.4 | 290.0 | 6007.9 |
+| 2 | obs | 22.8% | 1.14% | 367.2 | 415.5 | 343.8 | 5999.7 |
+| 3 | obs | 21.2% | 1.06% | 366.2 | 419.1 | 322.7 | 6000.0 |
+| 4 | phoenix | 21.6% | 1.08% | 68.2 | 295.3 | 296.4 | 5997.6 |
+| 5 | phoenix | 19.6% | 0.98% | 173.3 | 296.1 | 295.0 | 6004.1 |
+| 6 | obs | 34.4% | 1.72% | 323.4 | 416.7 | 324.4 | 6000.2 |
+
+Median total CPU was **0.99% vs 1.14%** and median RSS was **171.6 vs 366.2 MiB**. The difference in total CPU was 0.15 percentage points. Phoenix used more threads (71.7 vs 46.9). The unusual RSS drop in run 4 and CPU spike in run 6 are included. Three repetitions are insufficient to generalize to games, browser overlays, or other hardware.
+
+FFprobe counted 1,800 frames in each measurement window, with a maximum timestamp gap of 34 ms. FFmpeg decoded all six streams without detecting freezes or silence lasting at least 0.5 seconds. A spot check at 18 seconds found the logo in both outputs. The test pattern was at different animation phases. The red patch at (180, 850) measured YUV 77/94/230 in Phoenix run 1 and 62/102/240 in OBS run 2. OBS signaled limited BT.709. Phoenix did not signal the color matrix. This comparison measures resource usage and frame delivery. Equal visual quality has not been established.
+
+Use the reproduction steps below with the development executable and a separate output JSON. The comparison predates subsequent capture and color changes.
+
+## Historical release benchmark · v0.4.1
+
+
 16 December 2026 · [Phoenix Live 0.4.1](https://github.com/mohamedelbanna576/phoenix-live/releases/tag/v0.4.1) · OBS Studio 33.0.3
 
 **OBS used 56.2% less CPU time. Phoenix Live used 46.9% less resident memory.** Both streamed the same moving video and logo over local RTMP at 1080p30 with NVIDIA H.264. These are medians of three 60-second runs per app on one Windows laptop.
@@ -52,6 +119,13 @@ Close OBS. Use Windows x64 with NVIDIA hardware encoding, Python 3.10+, psutil, 
 
 ```powershell
 python scripts/benchmark-windows.py --phoenix-exe .\dist\PhoenixLive-0.4.1-windows-x64\PhoenixLive.exe --warmup 10 --duration 60 --rounds 3 --output results.json
+```
+
+To repeat the development comparison with frame sampling, build the specific commit first. From the current branch run the following command with that executable. Leave the desktop idle. The optional analysis runs after measurement and writes per-frame results to the JSON file before removing temporary media.
+
+```powershell
+$env:PHOENIX_LIVE_D3D11 = "1"
+python scripts/benchmark-windows.py --phoenix-exe .\target\release\phoenix-live.exe --quality --output results.json
 ```
 
 [Benchmark script](../scripts/benchmark-windows.py) · [Back to the project](../README.md)

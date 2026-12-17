@@ -944,6 +944,7 @@ impl Compositor {
                 }
                 SourceKind::Display { .. }
                 | SourceKind::Window { .. }
+                | SourceKind::Game { .. }
                 | SourceKind::Camera { .. }
                 | SourceKind::Video { .. }
                 | SourceKind::Browser(_) => frame_for(index).map(|s| (LayerFrame::Live(s.frame), s.person)),
@@ -1221,7 +1222,7 @@ impl Compositor {
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<(PixelBuffer, Option<PixelBuffer>)> {
-        let pending = self.submit_transition(first, second, opacity, target, preview_size)?;
+        let pending = self.submit_transition(first, second, opacity, crate::config::TransitionKind::Fade, target, preview_size)?;
         self.complete_render(pending)
     }
 
@@ -1230,6 +1231,7 @@ impl Compositor {
         first: &[Layer],
         second: Option<&[Layer]>,
         opacity: f32,
+        _kind: crate::config::TransitionKind,
         target: Target,
         preview_size: Option<(u32, u32)>,
     ) -> Option<PendingRender> {

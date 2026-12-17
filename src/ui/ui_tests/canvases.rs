@@ -256,3 +256,18 @@ fn preview_shows_one_or_both_canvases(cx: &mut TestAppContext) {
     .unwrap();
     cx.update_window(handle, |_, window, cx| frame(window, cx)).unwrap();
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+fn fullscreen_preflight_explains_focus_and_visible_layers() {
+    let mut config = test_config();
+    let game = config.new_source("Test", SourceKind::Game {
+        executable: "game.exe".into(), title: "Test".into(), show_cursor: false, fullscreen: true,
+    });
+    let id = game.id;
+    config.scenes[0].sources.push(game);
+    let warnings = preflight_problems(&config, false, &[(id, FrameHealth::Missing)]);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("pantalla completa") && warnings[0].contains("capas inferiores"));
+    assert!(preflight_problems(&config, false, &[(id, FrameHealth::Ok)]).is_empty());
+}

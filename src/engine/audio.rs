@@ -72,6 +72,7 @@ struct InputBuffer {
     fade_next: bool,
     one_sided: OneSided,
     voice: VoiceChain,
+    filters: super::mic_filters::MicFilters,
     /// Si el último bloque pasó por `voice` (al reactivarlo se parte de cero).
     voice_active: bool,
     clips: ClipDetector,
@@ -204,6 +205,10 @@ impl AudioInput {
     }
 
     /// Paso alto y compresor de voz (ver `voice`).
+    pub fn set_mic_filters(&self, eq: [i8; 3], gate: Option<i8>, expander: bool) {
+        self.buf.lock().filters.configure(eq, gate, expander);
+    }
+
     pub fn set_voice_processing(&self, on: bool) {
         self.voice_processing.store(on, Ordering::Relaxed);
     }
@@ -240,13 +245,14 @@ impl AudioInput {
         if !voice && !self.detect_clips {
             return;
         }
-        let InputBuffer { samples, voice: chain, clips: detector, .. } = buf;
+        let InputBuffer { samples, voice: chain, filters, clips: detector, .. } = buf;
         let (front, back) = samples.as_mut_slices();
         let in_front = n.min(front.len());
         let mut clips = 0;
         for part in [&mut front[..in_front], &mut back[..n - in_front]] {
             if self.detect_clips {
                 clips += detector.scan(part);
+                filters.process(part);
             }
             if voice {
                 chain.process(part);
@@ -289,6 +295,7 @@ impl AudioInput {
         buf.one_sided = OneSided::default();
         buf.voice.reset();
         buf.clips.reset();
+        buf.filters.reset();
         self.primed.store(false, Ordering::Relaxed);
     }
 

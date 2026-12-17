@@ -501,6 +501,41 @@ fn choice<T: Clone + PartialEq + 'static>(
         .into_any_element()
 }
 
+#[cfg(target_os = "windows")]
+fn application_audio_picker(main: &Entity<MainView>, current: Option<String>) -> AnyElement {
+    let desktop = tr("Todo el escritorio", "Entire desktop");
+    let label = current.as_deref().and_then(|path| std::path::Path::new(path).file_name())
+        .and_then(|name| name.to_str()).unwrap_or(desktop).to_owned();
+    let weak = main.downgrade();
+    Button::new("loopback-app").outline().small().label(label).dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            // Enumerate only when opening the picker. Offer one process per executable.
+            let mut applications = std::collections::BTreeMap::new();
+            for w in ::platform::cg::enumerate_windows() {
+                if w.executable.is_empty() { continue; }
+                let pid = applications.entry(w.executable).or_insert(w.pid);
+                if *pid != w.pid { *pid = 0; }
+            }
+            let options = std::iter::once((desktop.to_owned(), None)).chain(
+                applications.into_iter().filter(|(_, pid)| *pid != 0).map(|(path, pid)| {
+                    let name = std::path::Path::new(&path).file_name().unwrap_or_default().to_string_lossy();
+                    (format!("{name} · PID {pid}"), Some(path))
+                })
+            );
+            for (name, path) in options {
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(name).checked(path == current)
+                    .on_click(move |_, _, cx| {
+                        weak.update(cx, |m, cx| {
+                            m.config.audio.system_application = path.clone();
+                            m.audio_changed(cx);
+                        }).ok();
+                    }));
+            }
+            menu
+        }).into_any_element()
+}
+
 /// Título de un grupo de ajustes, en mayúsculas sobre su tarjeta.
 fn group_title(title: &'static str, cx: &App) -> Div {
     div().px_1().text_xs().font_semibold().text_color(cx.theme().muted_foreground).child(title.to_uppercase())
@@ -1024,15 +1059,18 @@ impl SettingsView {
                 [
                     row(
                         tr("Codificador", "Encoder"),
-                        Some(if cfg!(target_os = "windows") {
-                            tr("Usa H.264 por hardware para reducir el uso de CPU.", "Use hardware H.264 to reduce CPU usage.")
+                        Some(if EncoderKind::hevc_hardware_supported() {
+                            tr(
+                                "HEVC requiere plataformas con Enhanced RTMP (YouTube). Usa codificación por hardware para mínimo uso de CPU.",
+                                "HEVC requires Enhanced RTMP support (YouTube). Use hardware encoding for lowest CPU usage.",
+                            )
                         } else {
-                            tr("HEVC sólo en plataformas con Enhanced RTMP (YouTube).", "HEVC requires Enhanced RTMP support (YouTube).")
+                            tr("Usa H.264 por hardware para reducir el uso de CPU.", "Use hardware H.264 to reduce CPU usage.")
                         }),
                         choice(
                             "encoder",
                             main,
-                            EncoderKind::ALL.iter().map(|e| (e.label().to_string(), *e)).collect(),
+                            EncoderKind::available().into_iter().map(|e| (e.label().to_string(), e)).collect(),
                             out.encoder,
                             false,
                             |m, v, cx| {
@@ -1050,7 +1088,7 @@ impl SettingsView {
                             main,
                             RateControl::ALL.iter().map(|e| (e.label().to_string(), *e)).collect(),
                             out.rate_control,
-                            cfg!(target_os = "windows"),
+                            false,
                             |m, v, cx| {
                                 m.config.output.rate_control = v;
                                 m.settings_changed(cx);
@@ -1238,19 +1276,39 @@ impl SettingsView {
             ))
             .child(group(tr("Lienzo vertical", "Vertical canvas"), vertical_rows, cx))
             .child(group(
-                tr("Vista previa", "Preview"),
-                [row(
-                    tr("Modo ahorro", "Eco mode"),
-                    Some(tr(
-                        "Limita el preview a 30 fps mientras no emites ni grabas.",
-                        "Limits the preview to 30 fps while you're not streaming or recording.",
-                    )),
-                    Switch::new("eco").checked(video.eco_preview).on_change(on(main, |m, on: &bool, _, cx| {
-                        m.config.video.eco_preview = *on;
-                        m.video_changed(cx);
-                    })),
-                    cx,
-                )],
+                tr("Vista previa y rendimiento", "Preview & performance"),
+                {
+                    let mut rows = vec![row(
+                        tr("Modo ahorro", "Eco mode"),
+                        Some(tr(
+                            "Limita el preview a 30 fps mientras no emites ni grabas.",
+                            "Limits the preview to 30 fps while you're not streaming or recording.",
+                        )),
+                        Switch::new("eco").checked(video.eco_preview).on_change(on(main, |m, on: &bool, _, cx| {
+                            m.config.video.eco_preview = *on;
+                            m.video_changed(cx);
+                        })),
+                        cx,
+                    )];
+                    if cfg!(target_os = "windows") {
+                        rows.push(row(
+                            tr("Aceleración por GPU (Direct3D 11)", "GPU acceleration (Direct3D 11)"),
+                            Some(tr(
+                                "Decodifica, compone y convierte vídeo en la GPU para minimizar el uso de CPU. Desactívalo sólo para diagnóstico o compatibilidad.",
+                                "Decodes, composites, and converts video on the GPU for minimal CPU usage. Disable only for diagnostics or compatibility.",
+                            )),
+                            Switch::new("gpu-compositing")
+                                .checked(video.gpu_compositing)
+                                .disabled(live)
+                                .on_change(on(main, |m, on: &bool, _, cx| {
+                                    m.config.video.gpu_compositing = *on;
+                                    m.video_changed(cx);
+                                })),
+                            cx,
+                        ));
+                    }
+                    rows
+                },
                 cx,
             ))
     }
@@ -1304,6 +1362,57 @@ impl SettingsView {
                 cx,
             ))
             .child(group(
+                tr("Filtros del micrófono", "Microphone filters"),
+                [
+                    row(
+                        tr("Puerta de ruido", "Noise gate"),
+                        Some(tr("Umbral de apertura en dBFS.", "Opening threshold in dBFS.")),
+                        choice("mic-gate", main,
+                            std::iter::once((tr("Desactivada", "Off").to_owned(), None))
+                                .chain((-75..=-15).step_by(5).map(|db| (format!("{db} dBFS"), Some(db)))).collect(),
+                            audio.mic_gate_db, !audio.mic_enabled, |m, value, cx| {
+                                m.config.audio.mic_gate_db = value;
+                                m.audio_changed(cx);
+                            }), cx,
+                    ),
+                    row(
+                        tr("Expansor 2:1", "2:1 expander"),
+                        Some(tr("Atenúa el ruido bajo el umbral sin silenciarlo.", "Reduce sound below the threshold instead of muting it.")),
+                        Switch::new("mic-expander").checked(audio.mic_expander)
+                            .disabled(!audio.mic_enabled || audio.mic_gate_db.is_none())
+                            .on_change(on(main, |m, value: &bool, _, cx| {
+                                m.config.audio.mic_expander = *value;
+                                m.audio_changed(cx);
+                            })), cx,
+                    ),
+                    row(
+                        tr("Graves", "Low"), None,
+                        choice("mic-eq-0", main, (-12..=12).map(|db| (format!("{db:+} dB"), db)).collect(),
+                            audio.mic_eq_db[0], !audio.mic_enabled, |m, value, cx| {
+                                m.config.audio.mic_eq_db[0] = value;
+                                m.audio_changed(cx);
+                            }), cx,
+                    ),
+                    row(
+                        tr("Medios", "Mid"), None,
+                        choice("mic-eq-1", main, (-12..=12).map(|db| (format!("{db:+} dB"), db)).collect(),
+                            audio.mic_eq_db[1], !audio.mic_enabled, |m, value, cx| {
+                                m.config.audio.mic_eq_db[1] = value;
+                                m.audio_changed(cx);
+                            }), cx,
+                    ),
+                    row(
+                        tr("Agudos", "High"), None,
+                        choice("mic-eq-2", main, (-12..=12).map(|db| (format!("{db:+} dB"), db)).collect(),
+                            audio.mic_eq_db[2], !audio.mic_enabled, |m, value, cx| {
+                                m.config.audio.mic_eq_db[2] = value;
+                                m.audio_changed(cx);
+                            }), cx,
+                    ),
+                ],
+                cx,
+            ))
+            .child(group(
                 if cfg!(target_os = "macos") {
                     tr("Sonido del Mac", "Mac sound")
                 } else {
@@ -1318,14 +1427,24 @@ impl SettingsView {
                         )
                     } else {
                         tr(
-                            "Captura el audio de escritorio de Windows mediante bucle local (WASAPI).",
-                            "Captures Windows desktop audio via local WASAPI loopback.",
+                            "Captura el escritorio o una aplicación de Windows mediante WASAPI.",
+                            "Capture desktop or application audio using Windows WASAPI.",
                         )
                     }),
                     Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
                         m.config.audio.system_enabled = *on;
                         m.audio_changed(cx);
                     })),
+                    cx,
+                ),
+                #[cfg(target_os = "windows")]
+                row(
+                    tr("Aplicación", "Application"),
+                    Some(tr(
+                        "Captura sólo la aplicación elegida y sus procesos secundarios. Si no está disponible, se mantiene el silencio.",
+                        "Capture the selected app and its child processes. If unavailable, the mix stays silent.",
+                    )),
+                    application_audio_picker(main, audio.system_application.clone()),
                     cx,
                 )],
                 cx,
@@ -1337,7 +1456,8 @@ impl SettingsView {
         let m = main.read(cx);
         let quality = m.config.output.record_quality;
         let codec = m.config.output.record_codec;
-        let recording = m.stats.recording;
+        let buffering = m.engine.replay_status().is_some();
+        let recording = m.stats.recording || buffering;
         let dir_state = self.record_dir.clone();
         let browse = Button::new("browse-dir").outline().small().label(tr("Elegir…", "Choose…")).on_click(cx.listener(
             move |_, _: &ClickEvent, window, cx| {
@@ -1407,12 +1527,25 @@ impl SettingsView {
             .when(recording, |el| {
                 el.child(notice(
                     tr(
-                        "Hay una grabación en curso: los cambios se aplicarán en la siguiente.",
-                        "A recording is in progress: changes will apply to the next one.",
+                        "Detén la grabación y la repetición para cambiar la calidad.",
+                        "Stop recording and replay buffering to change recording quality.",
                     ),
                     app,
                 ))
             })
+            .child(group(
+                tr("Repetición instantánea", "Replay buffer"),
+                [
+                    row(tr("Memoria temporal","Buffer"),Some(tr("Al detener se descarta el vídeo no guardado.","Stopping discards unsaved video.")),
+                        Button::new("toggle-replay").small().outline().label(if buffering {tr("Detener","Stop")} else {tr("Iniciar","Start")})
+                        .on_click(on(&main, |m, _: &ClickEvent, window, cx|m.toggle_replay(window,cx))),app),
+                    row(tr("Duración","Duration"),None,choice("replay-duration",&main,
+                        [15u32,30,60,120,300].into_iter().map(|v|(format!("{v} s"),v)).collect(),m.config.output.replay_seconds,buffering,
+                        |m,v,cx|{ m.config.output.replay_seconds=v; m.settings_changed(cx); }),app),
+                    row(tr("Límite de memoria","Memory limit"),None,choice("replay-memory",&main,
+                        [32u32,64,128,256,512].into_iter().map(|v|(format!("{v} MiB"),v)).collect(),m.config.output.replay_memory_mb,buffering,
+                        |m,v,cx|{ m.config.output.replay_memory_mb=v; m.settings_changed(cx); }),app),
+                ],app))
             .child(group(
                 tr("Archivos", "Files"),
                 [row_stacked(
@@ -1438,7 +1571,7 @@ impl SettingsView {
                                 &main,
                                 RecordQuality::ALL.iter().map(|q| (q.label().to_string(), *q)).collect(),
                                 quality,
-                                false,
+                                recording,
                                 |m, v, cx| {
                                     m.config.output.record_quality = v;
                                     m.settings_changed(cx);
@@ -1448,16 +1581,20 @@ impl SettingsView {
                         ),
                         row(
                             tr("Códec", "Codec"),
-                            cfg!(target_os = "macos").then_some(tr(
+                            EncoderKind::hevc_hardware_supported().then_some(tr(
                                 "HEVC da mejor nitidez en texto y archivos más ligeros. H.264 ofrece la máxima compatibilidad.",
                                 "HEVC gives sharper text and smaller files. H.264 offers the widest compatibility.",
                             )),
                             choice(
                                 "record-codec",
                                 &main,
-                                RecordCodec::ALL.iter().map(|c| (c.label().to_string(), *c)).collect(),
+                                if EncoderKind::hevc_hardware_supported() {
+                                    RecordCodec::ALL.iter().map(|c| (c.label().to_string(), *c)).collect()
+                                } else {
+                                    vec![(RecordCodec::H264.label().to_string(), RecordCodec::H264)]
+                                },
                                 codec,
-                                cfg!(target_os = "windows") || quality == RecordQuality::SameAsStream,
+                                recording || !EncoderKind::hevc_hardware_supported() || quality == RecordQuality::SameAsStream,
                                 |m, v, cx| {
                                     m.config.output.record_codec = v;
                                     m.settings_changed(cx);

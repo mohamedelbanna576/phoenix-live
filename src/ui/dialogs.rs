@@ -4,7 +4,7 @@ use super::main_view::{Devices, MainView};
 use super::{AppIcon, palette, parse_hex_color};
 use crate::config::{
     BROWSER_FPS, BrowserSource, COUNTDOWN_MAX_SECS, ChatBackground, ChatFeed, ChatPlatforms, ChatPreset, Countdown,
-    CountdownFont, CountdownFormat, CountdownState, CountdownWeight, Crop, Effects, Mask, Platform, SourceKind,
+    CountdownFont, CountdownFormat, CountdownState, CountdownWeight, Crop, Effects, KeyMode, Mask, Platform, SourceKind,
     TwitchAlertStyle, now_ms,
 };
 use crate::engine::devices::{self, DeviceInfo, DisplayInfo};
@@ -31,6 +31,8 @@ use std::time::Duration;
 pub enum NewSource {
     Display,
     Window,
+    Game,
+    FullscreenGame,
     Camera,
     Image,
     Video,
@@ -145,7 +147,7 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
             })
             .detach();
         }
-        NewSource::Display | NewSource::Window | NewSource::Camera => {
+        NewSource::Display | NewSource::Window | NewSource::Game | NewSource::FullscreenGame | NewSource::Camera => {
             if kind != NewSource::Camera && !devices::screen_permission() {
                 devices::request_screen_permission();
                 window.push_notification(
@@ -181,7 +183,14 @@ pub fn add_source(m: &mut MainView, kind: NewSource, window: &mut Window, cx: &m
 /// Contenedores que AVFoundation sabe abrir.
 fn is_supported_video(path: &std::path::Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2")
+    #[cfg(target_os = "windows")]
+    {
+        matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2" | "avi" | "mkv" | "webm" | "wmv" | "asf" | "ts" | "m2ts")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "qt" | "3gp" | "3g2")
+    }
 }
 
 /// Una pantalla tal y como se ofrece para elegirla.
@@ -254,6 +263,28 @@ fn pick_device(m: &mut MainView, kind: NewSource, found: Devices, window: &mut W
                 })
                 .collect(),
         ),
+        #[cfg(target_os = "windows")]
+        NewSource::Game | NewSource::FullscreenGame => (
+            if kind == NewSource::FullscreenGame {
+                tr("Juego a pantalla completa", "Fullscreen game")
+            } else { tr("Juego en ventana o sin bordes", "Windowed or borderless game") },
+            tr("Abre el juego en una ventana e inténtalo de nuevo.", "Open the game in a window and try again."),
+            found.shareable.windows.iter()
+                .filter(|w| !w.executable.is_empty() && !w.title.is_empty())
+                .filter(|w| found.shareable.windows.iter()
+                    .filter(|other| w.executable == other.executable && w.title == other.title).count() == 1)
+                .map(|w| Choice {
+                    title: w.title.clone(),
+                    detail: if kind == NewSource::FullscreenGame {
+                        format!("{} · DXGI · {}", w.app, tr("Monitor en primer plano", "Foreground monitor"))
+                    } else { format!("{} · {}×{} · WGC", w.app, w.width, w.height) },
+                    name: format!("{} — {}", w.app, w.title),
+                    kind: SourceKind::Game {
+                        executable: w.executable.clone(), title: w.title.clone(), show_cursor: true,
+                        fullscreen: kind == NewSource::FullscreenGame,
+                    },
+                }).collect(),
+        ),
         NewSource::Window => (
             tr("Captura de ventana", "Window capture"),
             tr("No hay ventanas disponibles para capturar.", "No windows available to capture."),
@@ -323,6 +354,12 @@ fn pick_device(m: &mut MainView, kind: NewSource, found: Devices, window: &mut W
                 .max_h(px(420.))
                 .gap_0p5()
                 .overflow_y_scrollbar()
+                .when(kind == NewSource::FullscreenGame, |el| {
+                    el.child(div().p_3().text_sm().child(tr(
+                        "Se captura todo el monitor mientras el juego está activo a pantalla completa. Pueden aparecer notificaciones y otras ventanas. Vuelve al juego para iniciar la captura.",
+                        "Captures the entire monitor while the game is focused and fullscreen. Notifications and overlays may appear. Return to the game to start capture.",
+                    )))
+                })
                 .when(choices.is_empty(), |el| {
                     el.child(div().p_3().text_sm().text_color(theme.muted_foreground).child(empty))
                 })
@@ -393,11 +430,48 @@ struct BrowserFields {
     css: Entity<InputState>,
 }
 
-/// Campos numéricos y de color de los efectos (el resto son interruptores).
+/// Campos numéricos, sliders y de color de los efectos (el resto son interruptores y menús).
 struct EffectsFields {
     radius: Entity<InputState>,
     border_width: Entity<InputState>,
     border_color: Entity<InputState>,
+    #[cfg(target_os = "windows")]
+    rotation: Entity<InputState>,
+    #[cfg(target_os = "windows")]
+    brightness: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    contrast: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    saturation: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    gamma: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    hue: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    sharpen: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    key_color: Entity<InputState>,
+    #[cfg(target_os = "windows")]
+    key_similarity: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    key_smoothness: Entity<SliderState>,
+    #[cfg(target_os = "windows")]
+    key_spill: Entity<SliderState>,
+}
+
+#[cfg(target_os = "windows")]
+struct GpuFilterInput {
+    rotation: Option<f32>,
+    brightness: f32,
+    contrast: f32,
+    saturation: f32,
+    gamma: f32,
+    hue_deg: f32,
+    sharpen: f32,
+    key_rgb: Option<u32>,
+    key_similarity: f32,
+    key_smoothness: f32,
+    key_spill: f32,
 }
 
 /// Campos de la fuente «Chat» (el resto son menús e interruptores).
@@ -552,6 +626,8 @@ impl SourceEditor {
             }));
             slider
         });
+        #[cfg(target_os = "windows")]
+        let mut filter_sliders = Vec::new();
         let mut field = |value: String, placeholder: &'static str, cx: &mut Context<Self>| {
             let state = cx.new(|cx| InputState::new(window, cx).default_value(value).placeholder(placeholder));
             subs.push(cx.subscribe_in(&state, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
@@ -566,10 +642,38 @@ impl SourceEditor {
         let (mut countdown, mut chat, mut alerts) = (None, None, None);
         let effects = source.kind.supports_effects().then(|| {
             let fx = &source.effects;
+            #[cfg(target_os = "windows")]
+            let mut fx_slider = |min: f32, max: f32, step: f32, value: f32, cx: &mut Context<Self>| {
+                let s = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(value));
+                filter_sliders.push(s.clone());
+                s
+            };
             EffectsFields {
                 radius: field(format!("{:.0}", fx.radius), "32", cx),
                 border_width: field(format!("{:.0}", fx.border_width), "0", cx),
                 border_color: field(format!("#{:06X}", fx.border_rgb), "#RRGGBB", cx),
+                #[cfg(target_os = "windows")]
+                rotation: field(format!("{:.0}", fx.rotation_deg), "0", cx),
+                #[cfg(target_os = "windows")]
+                brightness: fx_slider(-1.0, 1.0, 0.02, fx.brightness, cx),
+                #[cfg(target_os = "windows")]
+                contrast: fx_slider(0.0, 3.0, 0.05, fx.contrast, cx),
+                #[cfg(target_os = "windows")]
+                saturation: fx_slider(0.0, 3.0, 0.05, fx.saturation, cx),
+                #[cfg(target_os = "windows")]
+                gamma: fx_slider(0.2, 3.0, 0.05, fx.gamma, cx),
+                #[cfg(target_os = "windows")]
+                hue: fx_slider(-180.0, 180.0, 2.0, fx.hue_deg, cx),
+                #[cfg(target_os = "windows")]
+                sharpen: fx_slider(0.0, 1.0, 0.02, fx.sharpen, cx),
+                #[cfg(target_os = "windows")]
+                key_color: field(format!("#{:06X}", fx.key_rgb), "#00FF00", cx),
+                #[cfg(target_os = "windows")]
+                key_similarity: fx_slider(0.0, 1.0, 0.01, fx.key_similarity, cx),
+                #[cfg(target_os = "windows")]
+                key_smoothness: fx_slider(0.0, 1.0, 0.01, fx.key_smoothness, cx),
+                #[cfg(target_os = "windows")]
+                key_spill: fx_slider(0.0, 1.0, 0.01, fx.key_spill, cx),
             }
         });
         match &source.kind {
@@ -657,6 +761,12 @@ impl SourceEditor {
             }
             _ => None,
         };
+        #[cfg(target_os = "windows")]
+        for slider in filter_sliders {
+            subs.push(cx.subscribe_in(&slider, window, |this: &mut Self, _, _: &SliderEvent, window, cx| {
+                this.apply(window, cx)
+            }));
+        }
         let opacity = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01).default_value(source.opacity));
         subs.push(cx.subscribe_in(&opacity, window, |this: &mut Self, _, _: &SliderEvent, window, cx| {
             this.apply(window, cx)
@@ -736,6 +846,20 @@ impl SourceEditor {
         let opacity = self.opacity.read(cx).value().start();
         let effect_fields = self.effects.as_ref().map(|f| {
             (number(&f.radius, cx), number(&f.border_width, cx), parse_hex_color(&read(&f.border_color, cx)))
+        });
+        #[cfg(target_os = "windows")]
+        let gpu_filter_fields = self.effects.as_ref().map(|f| GpuFilterInput {
+            rotation: number(&f.rotation, cx),
+            brightness: f.brightness.read(cx).value().start(),
+            contrast: f.contrast.read(cx).value().start(),
+            saturation: f.saturation.read(cx).value().start(),
+            gamma: f.gamma.read(cx).value().start(),
+            hue_deg: f.hue.read(cx).value().start(),
+            sharpen: f.sharpen.read(cx).value().start(),
+            key_rgb: parse_hex_color(&read(&f.key_color, cx)),
+            key_similarity: f.key_similarity.read(cx).value().start(),
+            key_smoothness: f.key_smoothness.read(cx).value().start(),
+            key_spill: f.key_spill.read(cx).value().start(),
         });
         let countdown = self.countdown.as_ref().map(|f| CountdownInput {
             duration: parse_duration(f.duration.each_ref().map(|s| read(s, cx))),
@@ -817,6 +941,25 @@ impl SourceEditor {
                         if let Some(c) = border_rgb {
                             fx.border_rgb = c;
                         }
+                    }
+                    #[cfg(target_os = "windows")]
+                    if let Some(gf) = &gpu_filter_fields {
+                        let fx = &mut source.effects;
+                        if let Some(v) = gf.rotation.filter(|v| (-360.0..=360.0).contains(v)) {
+                            fx.rotation_deg = v;
+                        }
+                        fx.brightness = gf.brightness.clamp(-1.0, 1.0);
+                        fx.contrast = gf.contrast.clamp(0.0, 3.0);
+                        fx.saturation = gf.saturation.clamp(0.0, 3.0);
+                        fx.gamma = gf.gamma.clamp(0.2, 3.0);
+                        fx.hue_deg = gf.hue_deg.clamp(-180.0, 180.0);
+                        fx.sharpen = gf.sharpen.clamp(0.0, 1.0);
+                        if let Some(c) = gf.key_rgb {
+                            fx.key_rgb = c;
+                        }
+                        fx.key_similarity = gf.key_similarity.clamp(0.0, 1.0);
+                        fx.key_smoothness = gf.key_smoothness.clamp(0.0, 1.0);
+                        fx.key_spill = gf.key_spill.clamp(0.0, 1.0);
                     }
                     source.crop
                 }) else {
@@ -906,6 +1049,30 @@ impl SourceEditor {
                 }
             })
             .ok();
+        cx.notify();
+    }
+
+    /// Restablece los filtros GPU de transformación, color y croma a sus valores neutros.
+    #[cfg(target_os = "windows")]
+    fn reset_gpu_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_effects(Effects::reset_filters, cx);
+        let d = Effects::default();
+        let Some(fields) = self.effects.as_mut() else { return };
+        fields.rotation.update(cx, |s, cx| s.set_value(format!("{:.0}", d.rotation_deg), window, cx));
+        fields.key_color.update(cx, |s, cx| s.set_value(format!("#{:06X}", d.key_rgb), window, cx));
+        for (slider, value) in [
+            (&fields.brightness, d.brightness),
+            (&fields.contrast, d.contrast),
+            (&fields.saturation, d.saturation),
+            (&fields.gamma, d.gamma),
+            (&fields.hue, d.hue_deg),
+            (&fields.sharpen, d.sharpen),
+            (&fields.key_similarity, d.key_similarity),
+            (&fields.key_smoothness, d.key_smoothness),
+            (&fields.key_spill, d.key_spill),
+        ] {
+            slider.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
         cx.notify();
     }
 
@@ -1167,16 +1334,6 @@ impl SourceEditor {
     }
 
     fn browser_rows(&self, browser: &BrowserSource, cx: &Context<Self>) -> Vec<Div> {
-        if cfg!(target_os = "windows") {
-            return vec![row(
-                tr("Navegador", "Browser"),
-                div().text_sm().child(tr(
-                    "Esta fuente sólo se muestra en macOS. En Windows, captura la ventana del navegador.",
-                    "This source only displays on macOS. On Windows, capture the browser window instead.",
-                )),
-                cx,
-            )];
-        }
         let Some(fields) = &self.browser else { return Vec::new() };
         let app: &App = cx;
         let muted = app.theme().muted_foreground;
@@ -1205,6 +1362,10 @@ impl SourceEditor {
             },
         ));
         vec![
+            #[cfg(target_os = "windows")]
+            row("WebView2", div().text_sm().text_color(muted).child(tr(
+                "Página web o HTML local. Audio silenciado.", "Web page or local HTML file. Audio muted."
+            )), app),
             row("URL", h_flex().gap_2().child(div().flex_1().child(Input::new(&fields.url))).child(reload), app),
             row(
                 tr("Página", "Page"),
@@ -1315,6 +1476,123 @@ impl SourceEditor {
                 app,
             ));
         }
+        #[cfg(target_os = "windows")]
+        {
+            if !::platform::d3d_device::gpu_acceleration_enabled() {
+                rows.push(row(
+                    tr("Filtros GPU", "GPU filters"),
+                    div().text_sm().text_color(muted).child(tr(
+                        "Activa Direct3D 11 en los ajustes de vídeo.",
+                        "Enable Direct3D 11 in Video settings to use these filters.",
+                    )),
+                    app,
+                ));
+                return rows;
+            }
+            let slider_row = |label: &'static str, state: &Entity<SliderState>, readout: String| {
+                row(
+                    label,
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(div().flex_1().child(Slider::new(state)))
+                        .child(div().w(px(46.)).text_right().text_xs().text_color(muted).child(readout)),
+                    app,
+                )
+            };
+            rows.push(row(
+                tr("Rotar / Voltear", "Rotate / Flip"),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(90.)).child(Input::new(&fields.rotation).prefix(div().text_xs().child("°"))))
+                    .child(
+                        Switch::new("fx-flip-h").small().label(tr("Espejo H", "Flip H")).checked(fx.flip_h).on_change(
+                            cx.listener(|this, on: &bool, _, cx| {
+                                let on = *on;
+                                this.update_effects(|fx| fx.flip_h = on, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        Switch::new("fx-flip-v").small().label(tr("Voltear V", "Flip V")).checked(fx.flip_v).on_change(
+                            cx.listener(|this, on: &bool, _, cx| {
+                                let on = *on;
+                                this.update_effects(|fx| fx.flip_v = on, cx);
+                            }),
+                        ),
+                    ),
+                app,
+            ));
+            rows.push(slider_row(tr("Brillo", "Brightness"), &fields.brightness, format!("{:+.0}%", fx.brightness * 100.0)));
+            rows.push(slider_row(tr("Contraste", "Contrast"), &fields.contrast, format!("{:.2}×", fx.contrast)));
+            rows.push(slider_row(tr("Saturación", "Saturation"), &fields.saturation, format!("{:.2}×", fx.saturation)));
+            rows.push(slider_row("Gamma", &fields.gamma, format!("{:.2}", fx.gamma)));
+            rows.push(slider_row(tr("Tono", "Hue"), &fields.hue, format!("{:+.0}°", fx.hue_deg)));
+            rows.push(slider_row(tr("Nitidez", "Sharpen"), &fields.sharpen, format!("{:.0}%", fx.sharpen * 100.0)));
+
+            let key_editor = cx.entity().downgrade();
+            let current_key = fx.key_mode;
+            let key_picker = Button::new("fx-key-mode")
+                .outline()
+                .small()
+                .label(current_key.label())
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for mode in KeyMode::ALL {
+                        let key_editor = key_editor.clone();
+                        menu = menu.item(PopupMenuItem::new(mode.label()).checked(mode == current_key).on_click(
+                            move |_, _, cx| {
+                                key_editor.update(cx, |this, cx| this.update_effects(|fx| fx.key_mode = mode, cx)).ok();
+                            },
+                        ));
+                    }
+                    menu
+                });
+            rows.push(row(
+                tr("Clave / Croma", "Keying / Chroma"),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(key_picker)
+                    .when(matches!(fx.key_mode, KeyMode::Chroma | KeyMode::Color), |el| {
+                        el.child(div().flex_1().child(color_input(&fields.key_color, app)))
+                    }),
+                app,
+            ));
+            if fx.key_mode != KeyMode::None {
+                rows.push(slider_row(
+                    if fx.key_mode == KeyMode::Luma { tr("Umbral", "Threshold") } else { tr("Similitud", "Similarity") },
+                    &fields.key_similarity,
+                    format!("{:.0}%", fx.key_similarity * 100.0),
+                ));
+                rows.push(slider_row(
+                    tr("Suavizado", "Smoothness"),
+                    &fields.key_smoothness,
+                    format!("{:.0}%", fx.key_smoothness * 100.0),
+                ));
+                if fx.key_mode == KeyMode::Chroma {
+                    rows.push(slider_row(
+                        tr("Reducción spill", "Spill reduction"),
+                        &fields.key_spill,
+                        format!("{:.0}%", fx.key_spill * 100.0),
+                    ));
+                }
+            }
+            rows.push(row(
+                tr("Filtros GPU", "GPU filters"),
+                h_flex().child(
+                    Button::new("fx-reset-filters")
+                        .outline()
+                        .small()
+                        .label(tr("Restablecer filtros", "Reset filters"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.reset_gpu_filters(window, cx);
+                        })),
+                ),
+                app,
+            ));
+        }
         rows
     }
 
@@ -1369,7 +1647,7 @@ impl SourceEditor {
         let id = self.source_id;
         self.main
             .update(cx, |m, cx| {
-                if let Some(SourceKind::Display { show_cursor, .. }) = m.source_mut(id).map(|s| &mut s.kind) {
+                if let Some(SourceKind::Display { show_cursor, .. } | SourceKind::Game { show_cursor, .. }) = m.source_mut(id).map(|s| &mut s.kind) {
                     *show_cursor = on;
                     m.scene_changed(cx);
                 }
@@ -1836,6 +2114,14 @@ impl Render for SourceEditor {
         };
         let effect_rows = current.as_ref().map(|s| self.effect_rows(&s.kind, &s.effects, cx)).unwrap_or_default();
         let device_row = match kind {
+            #[cfg(target_os = "windows")]
+            Some(SourceKind::Game { show_cursor, fullscreen, .. }) => Some(row(
+                if *fullscreen { tr("Monitor DXGI", "DXGI monitor") } else { tr("Captura de juego", "Game capture") },
+                Switch::new("game-cursor").small().label(tr("Mostrar cursor", "Show cursor"))
+                    .checked(*show_cursor)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| this.set_cursor(*on, cx))),
+                cx,
+            )),
             Some(SourceKind::Camera { device_id }) => Some(self.camera_row(device_id, cx)),
             Some(SourceKind::Display { display_id, show_cursor, uuid }) => {
                 Some(self.screen_row(*display_id, uuid.as_deref(), *show_cursor, cx))

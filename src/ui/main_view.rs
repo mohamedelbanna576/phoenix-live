@@ -16,7 +16,7 @@ use super::update::Updater;
 use super::youtube::YouTube;
 use super::{CopyItem, PasteItem, Redo, Undo};
 use super::{
-    AppIcon, DeleteSelected, NudgeDown, NudgeLeft, NudgeRight, NudgeUp, OpenSettings, ShowAbout, ToggleRecord,
+    AppIcon, DeleteSelected, NudgeDown, NudgeLeft, NudgeRight, NudgeUp, OpenSettings, ShowAbout, ToggleRecord, ToggleReplay, SaveReplay,
     ToggleStream, ToggleChatPanel, ChatZoomIn, ChatZoomOut, format_bytes, format_clock, steady,
 };
 use super::{Scene1, Scene2, Scene3, Scene4, Scene5, Scene6, Scene7, Scene8, Scene9};
@@ -344,7 +344,8 @@ impl MainView {
         // destinos: sólo se rehacen las vistas que los muestran (`live_signal`).
         // La barra de estado (CPU, memoria, fps) sigue a `ticker`. El resto de
         // la ventana sólo al empezar o terminar el directo o si cambia otra cosa.
-        let live = stats.streaming || stats.recording || self.stats.streaming || self.stats.recording;
+        let live = stats.streaming || stats.recording || self.stats.streaming || self.stats.recording
+            || self.engine.replay_status().is_some();
         let changed = stats.streaming != self.stats.streaming
             || stats.recording != self.stats.recording
             || stats.frames_failed != self.stats.frames_failed
@@ -585,7 +586,7 @@ impl MainView {
     }
 
     pub fn is_live(&self) -> bool {
-        self.engine.is_streaming() || self.engine.is_recording()
+        self.engine.is_streaming() || self.engine.is_recording() || self.engine.replay_status().is_some()
     }
 
     pub fn has_chat_accounts(&self) -> bool {
@@ -1467,6 +1468,40 @@ impl MainView {
         preflight_problems(&self.config, mic_live, &health)
     }
 
+    pub fn toggle_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.replay_status().is_some() {
+            self.engine.stop_replay();
+        } else if let Err(error) = self.engine.start_replay(&self.config) {
+            window.push_notification(Notification::error(format!("{error:#}")), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn save_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = match self.engine.save_replay(self.config.output.record_dir.clone().into()) {
+            Ok(rx) => rx,
+            Err(error) => {
+                window.push_notification(Notification::error(format!("{error:#}")), cx);
+                return;
+            }
+        };
+        let task = cx.background_spawn(async move { rx.recv() });
+        cx.spawn_in(window, async move |this, cx| {
+            let message = match task.await {
+                Ok(Ok(path)) => Notification::success(path.display().to_string())
+                    .title(tr("Repetición guardada", "Replay saved"))
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                Ok(Err(error)) => Notification::error(format!("{error:#}")),
+                Err(error) => Notification::error(error.to_string()),
+            };
+            this.update_in(cx, |_, window, cx| {
+                window.push_notification(message, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn toggle_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.engine.is_recording() {
             if let Some(path) = self.engine.stop_record() {
@@ -1675,6 +1710,10 @@ impl Shell {
                 "Se guardará la grabación antes de salir.",
                 "The recording will be saved before quitting.",
             ),
+            (false, false) if engine.replay_status().is_some() => tr(
+                "Se descartará la repetición sin guardar.",
+                "Quitting will discard the unsaved replay buffer.",
+            ),
             (false, false) => return self.finish_close(window, cx),
         };
         self.close_state = CloseState::Confirming;
@@ -1851,6 +1890,8 @@ impl Render for Shell {
             .on_action(on(main, |m, _: &OpenSettings, window, cx| settings::open(m, window, cx)))
             .on_action(on(main, |_, _: &ShowAbout, window, cx| super::about::open(window, cx)))
             .on_action(on(main, |m, _: &ToggleStream, window, cx| m.toggle_stream(window, cx)))
+            .on_action(on(main, |m, _: &ToggleReplay, window, cx| m.toggle_replay(window, cx)))
+            .on_action(on(main, |m, _: &SaveReplay, window, cx| m.save_replay(window, cx)))
             .on_action(on(main, |m, _: &ToggleRecord, window, cx| m.toggle_record(window, cx)))
             .on_action(on(main, |m, _: &DeleteSelected, _, cx| m.delete_selected(cx)))
             .on_action(on(main, |m, _: &Undo, _, cx| m.undo(cx)))
@@ -2193,7 +2234,7 @@ struct PreviewView {
     engine: Engine,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     #[cfg(target_os = "windows")]
-    win_images: [Option<(crate::engine::sys::PixelBuffer, std::sync::Arc<RenderImage>)>; 2],
+    win_images: [Option<(u64, std::sync::Arc<RenderImage>)>; 2],
     #[cfg(test)]
     renders: usize,
     _subs: [Subscription; 2],
@@ -2469,27 +2510,30 @@ impl Render for PreviewView {
         });
         let empty = m.config.active_scene().sources.is_empty();
         self.engine.preview_seen();
+        #[cfg(not(target_os = "windows"))]
         let frames: ArrayVec<(Canvas, crate::engine::sys::PixelBuffer), 2> =
             canvases.iter().filter_map(|(c, _)| Some((*c, self.engine.preview_frame(*c)?))).collect();
         #[cfg(target_os = "windows")]
-        let win_frames: ArrayVec<(Canvas, std::sync::Arc<RenderImage>), 2> = frames
+        let frames: ArrayVec<(Canvas, crate::engine::sys::PixelBuffer), 2> = ArrayVec::new();
+        #[cfg(target_os = "windows")]
+        let win_frames: ArrayVec<(Canvas, std::sync::Arc<RenderImage>), 2> = canvases
             .iter()
-            .filter_map(|(c, frame)| {
+            .filter_map(|(c, _)| {
                 let ix = usize::from(*c == Canvas::Vertical);
-                if let Some((prev_buf, prev_img)) = &self.win_images[ix]
-                    && prev_buf.ptr_eq(frame)
-                {
-                    return Some((*c, prev_img.clone()));
+                let prev_id = self.win_images[ix].as_ref().map(|(id, _)| *id);
+                if let Some(frame) = self.engine.take_preview_if_new(*c, prev_id) {
+                    let frame_id = frame.id();
+                    let w = frame.width() as u32;
+                    let h = frame.height() as u32;
+                    let raw = frame.into_tight_bgra()?;
+                    let img_buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, raw)?;
+                    let render_img = std::sync::Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img_buf)]));
+                    if let Some((_, old_img)) = self.win_images[ix].replace((frame_id, render_img.clone())) {
+                        let _ = window.drop_image(old_img);
+                    }
+                    return Some((*c, render_img));
                 }
-                let w = frame.width() as u32;
-                let h = frame.height() as u32;
-                let raw = frame.bgra().get(..(w as usize) * (h as usize) * 4)?.to_vec();
-                let img_buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, raw)?;
-                let render_img = std::sync::Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img_buf)]));
-                if let Some((_, old_img)) = self.win_images[ix].replace((frame.clone(), render_img.clone())) {
-                    let _ = window.drop_image(old_img);
-                }
-                Some((*c, render_img))
+                self.win_images[ix].as_ref().map(|(_, img)| (*c, img.clone()))
             })
             .collect();
         let hide_chat = self.hide_chat_buttons(cx);
@@ -3135,6 +3179,14 @@ pub fn preflight_problems(config: &Config, mic_live: bool, health: &[(u64, Frame
     for (id, state) in health {
         let Some(source) = scene.sources.iter().find(|s| s.id == *id) else { continue };
         match state {
+            #[cfg(target_os = "windows")]
+            FrameHealth::Missing if matches!(source.kind, SourceKind::Game { fullscreen: true, .. }) => {
+                problems.push(trf!(
+                    "«{}» espera al juego. Vuelve al juego a pantalla completa para capturar el monitor. Mientras tanto se verán las capas inferiores.",
+                    "“{}” is waiting for the game. Return to the fullscreen game to capture its monitor. Layers underneath are visible until then.",
+                    source.name
+                ));
+            }
             FrameHealth::Missing => problems.push(trf!(
                 "«{}» no muestra imagen: revisa el permiso, el dispositivo o la ventana capturada.",
                 "“{}” shows no image: check the permission, the device or the captured window.",
@@ -3228,7 +3280,7 @@ fn relayout_countdown(source: &mut Source, before: &Countdown, after: &Countdown
 fn source_icon(kind: &SourceKind) -> Icon {
     match kind {
         SourceKind::Display { .. } => AppIcon::Monitor.icon(),
-        SourceKind::Window { .. } => AppIcon::Window.icon(),
+        SourceKind::Window { .. } | SourceKind::Game { .. } => AppIcon::Window.icon(),
         SourceKind::Camera { .. } => AppIcon::Camera.icon(),
         SourceKind::Image { .. } => AppIcon::Image.icon(),
         SourceKind::Video { .. } => AppIcon::Film.icon(),
@@ -3321,6 +3373,10 @@ impl Dock {
                 };
                 menu.item(item(tr("Captura de pantalla", "Screen capture"), AppIcon::Monitor.icon(), dialogs::NewSource::Display))
                     .item(item(tr("Captura de ventana", "Window capture"), AppIcon::Window.icon(), dialogs::NewSource::Window))
+                    .when(cfg!(target_os = "windows"), |menu| {
+                        menu.item(item(tr("Captura de juego (ventana)", "Game capture (windowed)"), AppIcon::Monitor.icon(), dialogs::NewSource::Game))
+                            .item(item(tr("Juego a pantalla completa (monitor)", "Fullscreen game (monitor)"), AppIcon::Monitor.icon(), dialogs::NewSource::FullscreenGame))
+                    })
                     .item(item(tr("Cámara", "Camera"), AppIcon::Camera.icon(), dialogs::NewSource::Camera))
                     .separator()
                     .item(item(tr("Imagen", "Image"), AppIcon::Image.icon(), dialogs::NewSource::Image))
@@ -3331,9 +3387,7 @@ impl Dock {
                     .item(item("Chat", AppIcon::MessagesSquare.icon(), dialogs::NewSource::ChatFeed))
                     .item(item(tr("Chat individual", "Chat message"), AppIcon::MessageSquare.icon(), dialogs::NewSource::Chat))
                     .item(item(tr("Alertas de Twitch", "Twitch alerts"), super::twitch_glyph(), dialogs::NewSource::TwitchAlerts))
-                    .when(cfg!(target_os = "macos"), |menu| {
-                        menu.item(item(tr("Navegador (web)", "Browser (web)"), lucide("globe"), dialogs::NewSource::Browser))
-                    })
+                    .item(item(tr("Navegador (web)", "Browser (web)"), lucide("globe"), dialogs::NewSource::Browser))
             },
         );
         let actions = h_flex()
@@ -3927,7 +3981,7 @@ impl Dock {
             .tooltip(tr("Transición al cambiar de escena", "Transition between scenes"))
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.label(tr("Transición", "Transition"));
-                for kind in TransitionKind::ALL {
+                for &kind in TransitionKind::available() {
                     let weak = weak.clone();
                     menu = menu.item(PopupMenuItem::new(kind.label()).checked(kind == transition.kind).on_click(
                         move |_, _, cx| {
@@ -3990,6 +4044,11 @@ impl Dock {
                 body.child(div().w_full().debug_selector(|| "resync-stream".into()).child(resync))
             })
             .child(record)
+            .when_some(m.engine.replay_status(), |el,(seconds,bytes)| el.child(
+                Button::new("save-replay").w_full().small().outline()
+                    .label(format!("{} · {seconds} s · {} MiB", tr("Guardar","Save replay"), bytes/1048576))
+                    .on_click(on(main, |m, _: &ClickEvent, window, cx| m.save_replay(window, cx)))
+            ))
             .child(div().w_full().debug_selector(|| "transition".into()).child(transition_menu))
             .child(div().flex_1())
             .child(div().w_full().text_center().text_xs().text_color(theme.muted_foreground).child(summary))
@@ -4207,7 +4266,25 @@ fn status_bar(main: &Entity<MainView>, cx: &App) -> Div {
         })
         .child(fps_status(main, cx))
         .child(super::gpu::status_item(main, cx))
-        .child(item(Some(Icon::new(IconName::Cpu)), steady(format!("{:.1} %", s.cpu_percent), "000.0 %"), muted))
+        .child({
+            let cpu_tip = trf!(
+                "CPU de la app: {:.1} % (normalizado a {} hilos lógicos)\nEquivalente en 1 núcleo: {:.1} %\nMemoria: {:.0} MiB · Haz clic para ver estadísticas",
+                "App CPU: {:.1}% (normalized across {} logical processors)\nSingle-core equivalent: {:.1}%\nMemory: {:.0} MiB · Click for detailed stats",
+                s.cpu_percent,
+                s.logical_cpus.max(1),
+                s.cpu_one_core_percent,
+                s.mem_mb,
+            );
+            let main_for_cpu = main.clone();
+            item(Some(Icon::new(IconName::Cpu)), steady(format!("{:.1} %", s.cpu_percent), "000.0 %"), muted)
+                .id("cpu-status")
+                .px_1()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .hover(|el| el.bg(palette::row_hover()))
+                .tooltip(move |window, cx| Tooltip::new(cpu_tip.clone()).build(window, cx))
+                .on_click(move |_, window, cx| super::gpu::open(main_for_cpu.clone(), window, cx))
+        })
         .child(item(Some(Icon::new(IconName::MemoryStick)), steady(format!("{:.0} MB", s.mem_mb), "0000 MB"), muted))
 }
 
@@ -4360,6 +4437,10 @@ pub struct Devices {
 impl Devices {
     /// Bloqueante (hasta ~3 s): llamar en segundo plano.
     pub fn load(kind: dialogs::NewSource) -> Self {
+        #[cfg(target_os = "windows")]
+        if kind == dialogs::NewSource::FullscreenGame {
+            return Self { shareable: devices::list_sources(true), cameras: Vec::new() };
+        }
         if kind == dialogs::NewSource::Camera {
             Self { shareable: ShareableContent::default(), cameras: devices::list_cameras() }
         } else {

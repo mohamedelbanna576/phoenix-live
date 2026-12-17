@@ -1,8 +1,9 @@
 //! Windows displays, windows, GDI screen/window capture, and text rasterization.
 
-use super::cv::PixelBuffer;
+use super::cv::{BytesPool, PixelBuffer};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
@@ -36,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, PW_RENDERFULLCONTENT,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayDesc {
     pub id: u32,
     pub uuid: String,
@@ -54,6 +55,7 @@ pub struct WindowDesc {
     pub title: String,
     pub app: String,
     pub pid: u32,
+    pub executable: String,
     pub width: u32,
     pub height: u32,
 }
@@ -146,15 +148,71 @@ pub fn main_display_id() -> u32 {
 }
 
 pub fn enumerate_windows() -> Vec<WindowDesc> {
-    let mut out = Vec::<WindowDesc>::new();
-    // SAFETY: `EnumWindows` synchronously invokes `window_enum_proc` with valid `&mut out`.
-    unsafe {
-        let _ = EnumWindows(Some(window_enum_proc), LPARAM((&raw mut out) as isize));
-    }
-    out
+    enumerate_game_windows(false)
 }
 
-fn process_exe_name(pid: u32) -> String {
+/// Exclusive applications commonly minimize when the user opens the source picker.
+pub fn enumerate_game_windows(include_minimized: bool) -> Vec<WindowDesc> {
+    let mut state = (Vec::<WindowDesc>::new(), include_minimized);
+    // SAFETY: EnumWindows invokes the callback synchronously with this exact tuple.
+    unsafe {
+        let _ = EnumWindows(Some(window_enum_proc), LPARAM((&raw mut state) as isize));
+    }
+    state.0
+}
+
+/// Return the output only when the selected foreground client's bounds cover it exactly.
+/// This checks geometry, not whether the game's swap chain is exclusive.
+pub fn fullscreen_output(id: u32, pid: u32) -> Option<DisplayDesc> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromWindow, MONITOR_DEFAULTTONULL};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
+    let hwnd = HWND(id as usize as *mut _);
+    // SAFETY: All output buffers are stack-owned. An invalid/reused HWND fails closed.
+    unsafe {
+        if pid == 0 || GetForegroundWindow() != hwnd || window_pid(id) != pid
+            || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+        {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).ok()?;
+        if cloaked != 0 { return None; }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let mut origin = POINT::default();
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client).ok()?;
+        if !ClientToScreen(hwnd, &mut origin).as_bool()
+            || !GetMonitorInfoW(monitor, &raw mut info.monitorInfo).as_bool()
+        {
+            return None;
+        }
+        let r = info.monitorInfo.rcMonitor;
+        if origin.x != r.left || origin.y != r.top || client.right != r.right - r.left
+            || client.bottom != r.bottom - r.top || client.right <= 0 || client.bottom <= 0
+        {
+            return None;
+        }
+        let uuid = wide_to_string(&info.szDevice);
+        Some(DisplayDesc {
+            id: stable_display_id(&uuid), uuid, name: String::new(), x: r.left, y: r.top,
+            width: client.right as u32, height: client.bottom as u32,
+            primary: info.monitorInfo.dwFlags & 1 != 0,
+        })
+    }
+}
+
+/// Recheck ownership before binding a WGC session and before publishing its frames.
+pub fn window_pid(id: u32) -> u32 {
+    let mut pid = 0;
+    // SAFETY: the OS validates the handle and writes to the local PID.
+    unsafe { GetWindowThreadProcessId(HWND(id as usize as *mut _), Some(&mut pid)); }
+    pid
+}
+
+fn process_image_path(pid: u32) -> String {
     // SAFETY: Opens a handle with limited query rights, reads image path, and closes the handle.
     unsafe {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
@@ -167,20 +225,16 @@ fn process_exe_name(pid: u32) -> String {
         if !ok {
             return String::new();
         }
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        std::path::Path::new(&path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string()
+        String::from_utf16(&buf[..len as usize]).unwrap_or_default()
     }
 }
 
 unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: `lparam` points to `Vec<WindowDesc>` alive during `EnumWindows`.
+    // SAFETY: `lparam` points to the enumeration state alive during `EnumWindows`.
     unsafe {
-        let out = &mut *(lparam.0 as *mut Vec<WindowDesc>);
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        let (out, include_minimized) = &mut *(lparam.0 as *mut (Vec<WindowDesc>, bool));
+        let minimized = IsIconic(hwnd).as_bool();
+        if !IsWindowVisible(hwnd).as_bool() || (minimized && !*include_minimized) {
             return BOOL(1);
         }
         let mut cloaked = 0u32;
@@ -222,7 +276,7 @@ unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
         let w = (rect.right - rect.left).max(0) as u32;
         let h = (rect.bottom - rect.top).max(0) as u32;
-        if w < 120 || h < 80 {
+        if !minimized && (w < 120 || h < 80) {
             return BOOL(1);
         }
         let mut pid = 0u32;
@@ -230,9 +284,11 @@ unsafe extern "system" fn window_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if pid == std::process::id() {
             return BOOL(1);
         }
-        let app = process_exe_name(pid);
+        let executable = process_image_path(pid);
+        let app = std::path::Path::new(&executable).file_stem()
+            .and_then(|s| s.to_str()).unwrap_or("").to_owned();
         let app = if app.is_empty() { title.clone() } else { app };
-        out.push(WindowDesc { id: hwnd.0 as usize as u32, title, app, pid, width: w, height: h });
+        out.push(WindowDesc { id: hwnd.0 as usize as u32, title, app, pid, executable, width: w, height: h });
     }
     BOOL(1)
 }
@@ -367,7 +423,7 @@ impl DxgiDuplicator {
         }
     }
 
-    fn capture(&mut self, max_w: u32, max_h: u32) -> Result<DxgiOutcome, ()> {
+    fn capture(&mut self, max_w: u32, max_h: u32, pool: &Arc<BytesPool>) -> Result<DxgiOutcome, ()> {
         // SAFETY: Acquires a frame from IDXGIOutputDuplication, copies to CPU-readable staging texture, and releases frame.
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -390,6 +446,11 @@ impl DxgiDuplicator {
                     return Some(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady });
                 }
                 let tex: ID3D11Texture2D = res?.cast().ok()?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut desc);
+                if desc.Width != self.width || desc.Height != self.height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                    return None;
+                }
                 self.ctx.CopyResource(&self.staging, &tex);
 
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -401,7 +462,7 @@ impl DxgiDuplicator {
                 let base = mapped.pData.cast::<u8>();
 
                 let buf = if !base.is_null() && row_pitch >= w * 4 {
-                    let mut pixels = vec![0u8; dw * dh * 4];
+                    let mut pixels = pool.take(dw * dh * 4);
                     if dw == w && dh == h {
                         for y in 0..h {
                             let srow = std::slice::from_raw_parts(base.add(y * row_pitch).cast::<u32>(), w);
@@ -430,8 +491,8 @@ impl DxgiDuplicator {
                 buf
             })();
 
-            let _ = self.dupl.ReleaseFrame();
-            Ok(out.unwrap_or(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady }))
+            self.dupl.ReleaseFrame().map_err(|_| ())?;
+            out.ok_or(())
         }
     }
 }
@@ -442,7 +503,6 @@ impl DxgiDuplicator {
 /// destructors inside `FlsCallback`/`DllMain` under the OS Loader Lock, which deadlocks D3D11/DXGI driver
 /// teardown when a capture thread exits (FPS change, scene switch, or app close). Owning `DisplayCapturer`
 /// as a regular local variable on the capture thread guarantees clean COM release before thread exit.
-#[derive(Default)]
 pub struct DisplayCapturer {
     dxgi: Option<DxgiDuplicator>,
     dxgi_retry_at: Option<Instant>,
@@ -451,16 +511,41 @@ pub struct DisplayCapturer {
     last_desktop: Option<(u32, u32, Vec<u8>)>,
     last_cursor: Option<(i32, i32, isize)>,
     last_target: Option<(String, u32, u32)>,
+    bytes_pool: Arc<BytesPool>,
+}
+
+impl Default for DisplayCapturer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DisplayCapturer {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            dxgi: None,
+            dxgi_retry_at: None,
+            dib: None,
+            cursor_dib: None,
+            last_desktop: None,
+            last_cursor: None,
+            last_target: None,
+            bytes_pool: BytesPool::new(4),
+        }
     }
 
     /// Captures a frame via DXGI Desktop Duplication when available, automatically seeding or
     /// falling back to GDI whenever DXGI has not presented yet or access is transiently lost.
     pub fn capture(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
+        self.capture_output(display, cursor, max_w, max_h, true)
+    }
+
+    /// Fullscreen games must never drop through to BitBlt during a mode switch.
+    pub fn capture_game(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> DisplayCapture {
+        self.capture_output(display, cursor, max_w, max_h, false)
+    }
+
+    fn capture_output(&mut self, display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32, allow_gdi: bool) -> DisplayCapture {
         let (want_w, want_h) = fit_dimensions(display.width.max(2), display.height.max(2), max_w.max(64), max_h.max(64));
         let target_sig = (display.uuid.clone(), want_w, want_h);
         if self.last_target.as_ref() != Some(&target_sig) {
@@ -484,19 +569,27 @@ impl DisplayCapturer {
                 self.dxgi = None;
                 self.dxgi = DxgiDuplicator::open(&display.uuid);
                 if self.dxgi.is_none() {
-                    log::warn!("DXGI Desktop Duplication unavailable for {}; using GDI capture fallback", display.uuid);
-                    self.dxgi_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    log::warn!("DXGI Desktop Duplication unavailable for {}", display.uuid);
+                    self.dxgi_retry_at = Some(Instant::now() + Duration::from_millis(if allow_gdi { 5000 } else { 500 }));
                 } else {
                     self.dxgi_retry_at = None;
                 }
             }
             if let Some(dxgi) = self.dxgi.as_mut() {
-                match dxgi.capture(max_w, max_h) {
+                match dxgi.capture(max_w, max_h, &self.bytes_pool) {
                     Ok(DxgiOutcome::Pixels(dw, dh, mut pixels)) => {
                         if cursor {
-                            self.last_desktop = Some((dw, dh, pixels.clone()));
                             let cur = current_cursor_state(display);
                             self.last_cursor = cur;
+                            // Reuse the clean-desktop buffer in place (no per-frame 8.3 MB VirtualAlloc).
+                            match &mut self.last_desktop {
+                                Some((lw, lh, buf)) if *lw == dw && *lh == dh && buf.len() == pixels.len() => {
+                                    buf.copy_from_slice(&pixels);
+                                }
+                                slot => {
+                                    *slot = Some((dw, dh, pixels.clone()));
+                                }
+                            }
                             if cur.is_some() {
                                 overlay_cursor_on_bgra(
                                     &mut self.cursor_dib,
@@ -510,7 +603,13 @@ impl DisplayCapturer {
                             self.last_desktop = None;
                             self.last_cursor = None;
                         }
-                        if let Some(buf) = PixelBuffer::new_bgra_opaque(dw as usize, dh as usize, pixels) {
+                        if let Some(buf) = PixelBuffer::new_bgra_pooled(
+                            dw as usize,
+                            dh as usize,
+                            pixels,
+                            true,
+                            Arc::clone(&self.bytes_pool),
+                        ) {
                             return DisplayCapture::Frame(buf);
                         }
                     }
@@ -523,7 +622,8 @@ impl DisplayCapturer {
                             let cur = current_cursor_state(display);
                             if cur != self.last_cursor {
                                 self.last_cursor = cur;
-                                let mut pixels = clean.clone();
+                                let mut pixels = self.bytes_pool.take(clean.len());
+                                pixels.copy_from_slice(clean);
                                 if cur.is_some() {
                                     overlay_cursor_on_bgra(
                                         &mut self.cursor_dib,
@@ -533,7 +633,13 @@ impl DisplayCapturer {
                                         display,
                                     );
                                 }
-                                if let Some(buf) = PixelBuffer::new_bgra_opaque(*dw as usize, *dh as usize, pixels) {
+                                if let Some(buf) = PixelBuffer::new_bgra_pooled(
+                                    *dw as usize,
+                                    *dh as usize,
+                                    pixels,
+                                    true,
+                                    Arc::clone(&self.bytes_pool),
+                                ) {
                                     return DisplayCapture::Frame(buf);
                                 }
                             }
@@ -554,7 +660,8 @@ impl DisplayCapturer {
             }
         }
 
-        match capture_display_with_dib(&mut self.dib, display, cursor, max_w, max_h) {
+        if !allow_gdi { return DisplayCapture::Unavailable; }
+        match capture_display_with_dib(&mut self.dib, display, cursor, max_w, max_h, Some(&self.bytes_pool)) {
             Some(f) => DisplayCapture::Frame(f),
             None => DisplayCapture::Unavailable,
         }
@@ -564,7 +671,7 @@ impl DisplayCapturer {
 /// Captures a Windows display region as a top-down 32-bit BGRA `PixelBuffer`.
 pub fn capture_display(display: &DisplayDesc, cursor: bool, max_w: u32, max_h: u32) -> Option<PixelBuffer> {
     let mut dib = None;
-    capture_display_with_dib(&mut dib, display, cursor, max_w, max_h)
+    capture_display_with_dib(&mut dib, display, cursor, max_w, max_h, None)
 }
 
 fn ensure_cached_dib(slot: &mut Option<CachedDib>, screen_dc: HDC, dw: i32, dh: i32) -> Option<&CachedDib> {
@@ -612,6 +719,7 @@ fn capture_display_with_dib(
     cursor: bool,
     max_w: u32,
     max_h: u32,
+    pool: Option<&Arc<BytesPool>>,
 ) -> Option<PixelBuffer> {
     let src_w = display.width as i32;
     let src_h = display.height as i32;
@@ -645,14 +753,20 @@ fn capture_display_with_dib(
         let buf = if ok {
             let px_count = (dst_w as usize) * (dst_h as usize);
             let len = px_count * 4;
-            let mut pixels = vec![0u8; len];
+            let mut pixels = match pool {
+                Some(p) => p.take(len),
+                None => vec![0u8; len],
+            };
             // Copy and force opaque alpha (0xFF00_0000) in u32 words (auto-vectorizes to AVX2).
             let src_u32 = std::slice::from_raw_parts(cache.bits.cast::<u32>(), px_count);
             let dst_u32 = std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u32>(), px_count);
             for (d, &s) in dst_u32.iter_mut().zip(src_u32.iter()) {
                 *d = s | 0xFF00_0000;
             }
-            PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels)
+            match pool {
+                Some(p) => PixelBuffer::new_bgra_pooled(dst_w as usize, dst_h as usize, pixels, true, Arc::clone(p)),
+                None => PixelBuffer::new_bgra_opaque(dst_w as usize, dst_h as usize, pixels),
+            }
         } else {
             None
         };

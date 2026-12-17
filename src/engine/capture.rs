@@ -40,6 +40,8 @@ impl DisplayRef {
 pub enum CaptureKey {
     Display { display: DisplayRef, cursor: bool },
     Window(u32),
+    #[cfg(target_os = "windows")]
+    Game { executable: String, title: String, cursor: bool, fullscreen: bool },
     Camera(String),
     /// Archivo de vídeo (las fuentes con la misma ruta comparten reproducción).
     Video(String),
@@ -53,6 +55,10 @@ impl CaptureKey {
             SourceKind::Display { display_id, show_cursor, uuid } => {
                 Some(CaptureKey::Display { display: DisplayRef::of(*display_id, uuid.as_deref()), cursor: *show_cursor })
             }
+            #[cfg(target_os = "windows")]
+            SourceKind::Game { executable, title, show_cursor, fullscreen } => Some(CaptureKey::Game {
+                executable: executable.clone(), title: title.clone(), cursor: *show_cursor, fullscreen: *fullscreen,
+            }),
             SourceKind::Window { window_id, .. } => Some(CaptureKey::Window(*window_id)),
             SourceKind::Camera { device_id } => Some(CaptureKey::Camera(device_id.clone())),
             SourceKind::Video { path, .. } => Some(CaptureKey::Video(path.clone())),
@@ -76,6 +82,14 @@ pub struct FrameSlot {
 }
 
 impl FrameSlot {
+    #[cfg(target_os = "windows")]
+    pub fn clear_live_frame(&self) {
+        if self.frame.lock().take().is_some() {
+            self.generation.fetch_add(1, Ordering::Release);
+            self.fresh.notify_all();
+        }
+    }
+
     pub fn publish(&self, frame: PixelBuffer) {
         let previous = self.frame.lock().replace(frame);
         self.generation.fetch_add(1, Ordering::Release);
@@ -214,4 +228,17 @@ mod tests {
         let slot = FrameSlot::default();
         assert!(slot.wait_newer(0, Duration::from_millis(5)).is_none());
     }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn desktop_access_requires_explicit_fullscreen_opt_in() {
+    let json = r#"{"Game":{"executable":"game.exe","title":"Test","show_cursor":true}}"#;
+    let legacy: SourceKind = serde_json::from_str(json).unwrap();
+    assert!(matches!(legacy, SourceKind::Game { fullscreen: false, .. }));
+    let mut game = legacy.clone();
+    if let SourceKind::Game { fullscreen, .. } = &mut game { *fullscreen = true; }
+    let restored: SourceKind = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+    assert_eq!(game, restored);
+    assert_ne!(CaptureKey::for_source(&legacy), CaptureKey::for_source(&restored));
 }

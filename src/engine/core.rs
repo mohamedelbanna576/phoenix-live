@@ -43,6 +43,7 @@ struct Hub {
     headers: Mutex<Headers>,
     broadcaster: RwLock<Option<Broadcaster>>,
     recorder: RwLock<Option<Recorder>>,
+    replay: Mutex<Option<super::recorder::Replay>>,
 }
 
 impl Hub {
@@ -70,13 +71,14 @@ impl Hub {
         if let Some(b) = self.broadcaster.read().as_ref() {
             b.push(pkt);
         }
+        if let Some(replay) = self.replay.lock().as_mut() { replay.push(pkt); }
         if let Some(r) = self.recorder.read().as_ref() {
             r.push(pkt);
         }
     }
 
     fn idle(&self) -> bool {
-        self.broadcaster.read().is_none() && self.recorder.read().is_none()
+        self.broadcaster.read().is_none() && self.recorder.read().is_none() && self.replay.lock().is_none()
     }
 
     /// Tras instalar un reparto o una grabación con una copia de las cabeceras:
@@ -279,7 +281,12 @@ pub struct Stats {
     pub bitrates: Vec<CanvasBitrate>,
     pub record_bytes: u64,
     pub record_error: Option<String>,
+    /// Uso de CPU de la aplicación normalizado a todos los núcleos lógicos (como el Administrador de tareas).
     pub cpu_percent: f32,
+    /// Uso de CPU relativo a un único núcleo lógico (diagnóstico avanzado).
+    pub cpu_one_core_percent: f32,
+    /// Número de procesadores lógicos detectados.
+    pub logical_cpus: u32,
     pub mem_mb: f32,
     pub gpu: GpuStats,
     /// Codificadores activos (uno por lienzo que emite o graba, más las
@@ -367,6 +374,9 @@ struct Inner {
 struct AudioSessions {
     mic: Option<(Option<String>, Arc<dyn Any + Send + Sync>)>,
     system: Option<Arc<dyn Any + Send + Sync>>,
+    system_application: Option<String>,
+    #[cfg(target_os = "windows")]
+    system_gate: Arc<Mutex<bool>>,
 }
 
 #[derive(Clone)]
@@ -386,7 +396,7 @@ fn shown(source: &Source, vertical: bool) -> bool {
 fn standby_captures(scenes: &[Scene], vertical: bool) -> Vec<CaptureKey> {
     let mut keys = Vec::new();
     for source in scenes.iter().flat_map(|s| &s.sources).filter(|s| shown(s, vertical)) {
-        let warm = matches!(source.kind, SourceKind::Display { .. } | SourceKind::Window { .. } | SourceKind::Camera { .. });
+        let warm = matches!(source.kind, SourceKind::Display { .. } | SourceKind::Window { .. } | SourceKind::Game { .. } | SourceKind::Camera { .. });
         if let Some(key) = CaptureKey::for_source(&source.kind).filter(|k| warm && !keys.contains(k)) {
             keys.push(key);
         }
@@ -531,6 +541,8 @@ impl Engine {
     pub fn new(config: &Config) -> (Self, async_channel::Receiver<()>) {
         // Antes de abrir ninguna captura: la primera ya sale sin los avisos.
         super::devices::set_hide_notifications(config.hide_notifications);
+        #[cfg(target_os = "windows")]
+        platform::d3d_device::set_gpu_acceleration_override(Some(config.video.gpu_compositing));
         let (preview_tx, preview_rx) = async_channel::bounded(1);
         let vertical = config.vertical.enabled.then_some((config.vertical.width, config.vertical.height));
         let inner = Arc::new(Inner {
@@ -695,7 +707,10 @@ impl Engine {
             next.width = current.width;
             next.height = current.height;
             next.fps = current.fps;
+            next.gpu_compositing = current.gpu_compositing;
         }
+        #[cfg(target_os = "windows")]
+        platform::d3d_device::set_gpu_acceleration_override(Some(next.gpu_compositing));
         let restart_captures = (current.width, current.height, current.fps) != (next.width, next.height, next.fps);
         *current = next.clone();
         drop(current);
@@ -776,6 +791,7 @@ impl Engine {
         mixer.mic.set_volume(audio.mic_volume);
         mixer.mic.set_muted(audio.mic_muted);
         mixer.mic.set_voice_processing(audio.voice_processing);
+        mixer.mic.set_mic_filters(audio.mic_eq_db, audio.mic_gate_db, audio.mic_expander);
         mixer.system.set_volume(audio.system_volume);
         mixer.system.set_muted(audio.system_muted);
         let mut sessions = self.inner.audio_sessions.lock();
@@ -794,13 +810,32 @@ impl Engine {
             }
         }
         // Audio del sistema
-        if audio.system_enabled != sessions.system.is_some() {
+        if audio.system_enabled != sessions.system.is_some() || sessions.system_application != audio.system_application {
+            // Stop the previous producer before clearing its queue. A detached
+            // desktop capture must never leak samples into a selected app mix.
+            #[cfg(target_os = "windows")]
+            { *sessions.system_gate.lock() = false; }
             if let Some(old) = sessions.system.take() {
                 platform::process::spawn_detached("phoenix-live-close-capture", move || drop(old));
             }
             mixer.system.clear();
+            sessions.system_application = audio.system_application.clone();
             if audio.system_enabled {
-                sessions.system = super::start_system_audio(mixer.system.clone());
+                #[cfg(target_os = "windows")]
+                {
+                    let gate = Arc::new(Mutex::new(true));
+                    sessions.system_gate = gate.clone();
+                    let target = super::devices::ScreenTarget::SystemAudio {
+                        path: audio.system_application.clone(), gate,
+                    };
+                    sessions.system = Some(Arc::new(super::devices::ScreenCapture::start(
+                        target, None, Some(mixer.system.clone()), &VideoSettings::default(), None,
+                    )));
+                }
+                #[cfg(target_os = "macos")]
+                if audio.system_application.is_none() {
+                    sessions.system = super::start_system_audio(mixer.system.clone());
+                }
             }
         }
     }
@@ -877,6 +912,19 @@ impl Engine {
 
     pub fn preview_frame(&self, canvas: Canvas) -> Option<PixelBuffer> {
         self.inner.preview.lock()[ix(canvas)].clone()
+    }
+
+    /// Takes ownership of the latest preview frame when its ID differs from `last_id`
+    /// so the Windows UI can build a `RenderImage` with zero extra full-frame copy.
+    #[cfg(target_os = "windows")]
+    pub fn take_preview_if_new(&self, canvas: Canvas, last_id: Option<u64>) -> Option<PixelBuffer> {
+        let mut guard = self.inner.preview.lock();
+        let slot = &mut guard[ix(canvas)];
+        if slot.as_ref().is_some_and(|f| Some(f.id()) != last_id) {
+            slot.take()
+        } else {
+            None
+        }
     }
 
     pub fn set_preview_size(&self, canvas: Canvas, width: u32, height: u32) {
@@ -959,10 +1007,10 @@ impl Engine {
             self.inner.sync_captures();
         }
         // Las plataformas verticales no aceptan HEVC: el vertical va siempre en H.264.
-        // En Windows el codificador Media Foundation activo es H.264.
+        // En Windows HEVC requiere soporte de codificador por hardware Media Foundation.
         let kind = match canvas {
             Canvas::Vertical if out.encoder.is_hevc() => EncoderKind::H264Hardware,
-            _ if cfg!(target_os = "windows") && out.encoder.is_hevc() => EncoderKind::H264Hardware,
+            _ if out.encoder.is_hevc() && !EncoderKind::hevc_hardware_supported() => EncoderKind::H264Hardware,
             _ => out.encoder,
         };
         let video_kbps = config.stream_bitrate(canvas);
@@ -1045,7 +1093,7 @@ impl Engine {
             }
         }
         let out = &config.output;
-        let kind = if cfg!(target_os = "windows") && out.record_codec.encoder_kind().is_hevc() {
+        let kind = if out.record_codec.encoder_kind().is_hevc() && !EncoderKind::hevc_hardware_supported() {
             EncoderKind::H264Hardware
         } else {
             out.record_codec.encoder_kind()
@@ -1099,6 +1147,57 @@ impl Engine {
 
     fn hub(&self, canvas: Canvas) -> Option<Arc<Hub>> {
         self.inner.session.lock().as_ref().and_then(|s| s.pipelines[ix(canvas)].as_ref()).map(|p| p.hub.clone())
+    }
+
+    fn replay_hub(&self) -> Option<Arc<Hub>> {
+        let guard = self.inner.session.lock();
+        let session = guard.as_ref()?;
+        session
+            .recording
+            .iter()
+            .chain(session.pipelines[0].iter())
+            .find(|p| p.hub.replay.lock().is_some())
+            .map(|p| p.hub.clone())
+    }
+
+    pub fn replay_status(&self) -> Option<(u32, usize)> {
+        self.replay_hub()?.replay.lock().as_ref().map(|r| r.status())
+    }
+
+    pub fn start_replay(&self, config: &Config) -> Result<()> {
+        anyhow::ensure!(self.inner.running.load(Ordering::Acquire), "Phoenix Live is closing");
+        if self.replay_hub().is_some() {
+            return Ok(());
+        }
+        let (hub, info, request) = self.ensure_recording_pipeline(config)?;
+        let mut replay =
+            super::recorder::Replay::new(info, config.output.replay_seconds, config.output.replay_memory_mb);
+        {
+            let headers = hub.headers.lock();
+            for header in &headers.video {
+                replay.push(header);
+            }
+            *hub.replay.lock() = Some(replay);
+        }
+        request(None, KeyframeNeed::Now);
+        self.inner.sync_captures();
+        Ok(())
+    }
+
+    pub fn stop_replay(&self) {
+        if let Some(hub) = self.replay_hub() {
+            let old = hub.replay.lock().take();
+            drop(old);
+            self.end_idle_pipelines();
+            self.inner.sync_captures();
+        }
+    }
+
+    pub fn save_replay(&self, dir: PathBuf) -> Result<std::sync::mpsc::Receiver<Result<PathBuf>>> {
+        let Some(hub) = self.replay_hub() else { bail!("Replay buffer is off") };
+        let guard = hub.replay.lock();
+        let Some(replay) = guard.as_ref() else { bail!("Replay buffer stopped") };
+        replay.save(dir, &self.inner.output_workers)
     }
 
     pub fn is_streaming(&self) -> bool {
@@ -1349,6 +1448,26 @@ impl Engine {
 
     pub fn stop_record(&self) -> Option<PathBuf> {
         let mut path = None;
+        // Keep the recorder attached until the last render reference releases
+        // its encoder. A shared live encoder must keep running after record stops.
+        #[cfg(target_os = "windows")]
+        let retiring = {
+            let mut retired = Vec::new();
+            let mut guard = self.inner.session.lock();
+            if let Some(session) = guard.as_mut() {
+                for slot in [&mut session.recording, &mut session.pipelines[0]] {
+                    let Some(pipeline) = slot.as_ref() else { continue };
+                    if pipeline.hub.broadcaster.read().is_some() || pipeline.hub.replay.lock().is_some() {
+                        continue;
+                    }
+                    let Some(file) = pipeline.hub.recorder.read().as_ref().map(|r| r.path.clone()) else { continue };
+                    path = Some(file);
+                    session.audio.remove(&pipeline.hub);
+                    retired.push(slot.take());
+                }
+            }
+            retired
+        };
         let hubs: Vec<Arc<Hub>> = {
             let guard = self.inner.session.lock();
             guard.as_ref().map(|s| {
@@ -1363,6 +1482,8 @@ impl Engine {
         }
         *self.inner.record_started.lock() = None;
         self.end_idle_pipelines();
+        #[cfg(target_os = "windows")]
+        drop(retiring);
         self.inner.sync_captures();
         path
     }
@@ -1407,6 +1528,7 @@ impl Engine {
                     kind: pipeline.kind,
                     hardware: pipeline.encoder.hardware(),
                     detail: None,
+                    name: pipeline.encoder.name(),
                 });
                 stats.bitrates.push(CanvasBitrate {
                     canvas,
@@ -1440,6 +1562,7 @@ impl Engine {
                     kind: recording.kind,
                     hardware: recording.encoder.hardware(),
                     detail: Some(tr("Grabación", "Recording").into()),
+                    name: recording.encoder.name(),
                 });
                 if let Some(r) = recording.hub.recorder.read().as_ref() {
                     stats.record_bytes = r.bytes.load(Ordering::Relaxed);
@@ -1448,8 +1571,10 @@ impl Engine {
         }
         drop(session);
         stats.record_error = inner.last_record_error.lock().lock().clone();
-        let (cpu, mem) = inner.cpu.lock().sample();
+        let (cpu, cpu_one_core, logical_cpus, mem) = inner.cpu.lock().sample();
         stats.cpu_percent = cpu;
+        stats.cpu_one_core_percent = cpu_one_core;
+        stats.logical_cpus = logical_cpus;
         stats.mem_mb = mem;
         let renderer = inner.renderer.lock().clone();
         stats.gpu = inner.gpu.lock().sample(&renderer);
@@ -1472,6 +1597,7 @@ impl Engine {
     }
 
     pub fn shutdown(&self) {
+        self.stop_replay();
         self.stop_stream();
         self.stop_record();
         self.inner.running.store(false, Ordering::Relaxed);
@@ -1722,12 +1848,10 @@ fn submit_scene(
             let (shown, opacity) = if t < 0.5 { (from, 1.0 - ease(t * 2.0)) } else { (scene, ease(t * 2.0 - 1.0)) };
             (shown.layers(comp, now_ms), None, opacity)
         }
-        TransitionKind::Fade | TransitionKind::Cut => {
-            (from.layers(comp, now_ms), Some(scene.layers(comp, now_ms)), ease(t))
-        }
+        _ => (from.layers(comp, now_ms), Some(scene.layers(comp, now_ms)), ease(t)),
     };
     on_top_in_preview(comp, target, second.as_mut().unwrap_or(&mut first));
-    let mut submit = |preview| comp.submit_transition(&first, second.as_deref(), opacity, target, preview);
+    let mut submit = |preview| comp.submit_transition(&first, second.as_deref(), opacity, kind, target, preview);
     let pending = submit(preview_size).or_else(|| preview_size.and_then(|_| submit(None)))?;
     Some((pending, None))
 }
@@ -1857,13 +1981,28 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         }
         let begin = profile.then(Instant::now);
         let video = inner.video.lock().clone();
+        #[cfg(target_os = "windows")]
+        {
+            let mut gpu_changed = false;
+            for comp in &mut comps {
+                gpu_changed |= comp.set_gpu_enabled(video.gpu_compositing);
+            }
+            if gpu_changed {
+                *inner.renderer.lock() = comps[0].renderer();
+            }
+        }
         let vertical = *inner.vertical.lock();
         let session = inner.render_session.lock().clone();
         let live = session.as_ref().map_or(&[None, None], |s| &s.encoders);
         let started = session.as_ref().map(|s| s.started);
         let any_live = live.iter().any(Option::is_some);
         let keep_display = any_live
-            && last_slots.iter().any(|(key, _)| matches!(key, CaptureKey::Display { .. } | CaptureKey::Window(_)));
+            && last_slots.iter().any(|(key, _)| match key {
+                CaptureKey::Display { .. } | CaptureKey::Window(_) => true,
+                #[cfg(target_os = "windows")]
+                CaptureKey::Game { .. } => true,
+                _ => false,
+            });
         if any_live != live_activity.is_some()
             || live_activity.as_ref().is_some_and(|a: &LiveActivity| a.keeps_display != keep_display)
         {
@@ -2253,7 +2392,7 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
     for (codec, expected_kind) in [
         (
             RecordCodec::Hevc,
-            if cfg!(target_os = "windows") { EncoderKind::H264Hardware } else { EncoderKind::HevcHardware },
+            if EncoderKind::hevc_hardware_supported() { EncoderKind::HevcHardware } else { EncoderKind::H264Hardware },
         ),
         (RecordCodec::H264, EncoderKind::H264Hardware),
     ] {
@@ -2283,12 +2422,46 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
         }
         let stats = engine.stats();
         assert!(stats.encoders.iter().any(|e| e.detail.as_deref() == Some("Grabación") && e.kind == expected_kind));
-        std::thread::sleep(Duration::from_millis(200));
+        // Hardware startup latency varies. Wait for actual output before testing the file.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while engine.stats().frames_encoded < 6 {
+            assert!(Instant::now() < deadline, "recording encoder stalled for {expected_kind:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         engine.stop_record();
         engine.wait_for_outputs();
         assert!(engine.inner.session.lock().is_none(), "al parar la grabación se suelta la sesión");
         assert!(engine.stats().record_error.is_none());
         assert!(path.metadata().unwrap().len() > 0);
+        if cfg!(target_os = "windows")
+            && expected_kind.is_hevc()
+            && let Ok(probe) = std::process::Command::new("ffprobe")
+                .args([
+                    "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=codec_name,width,height,nb_frames",
+                    "-of", "default=noprint_wrappers=1",
+                    path.to_str().unwrap(),
+                ])
+                .output()
+        {
+            assert!(probe.status.success(), "ffprobe failed: {}", String::from_utf8_lossy(&probe.stderr));
+            let stdout = String::from_utf8_lossy(&probe.stdout);
+            let count = stdout.lines().find_map(|line| line.strip_prefix("nb_frames=")?.parse::<usize>().ok());
+            assert!(count.is_some_and(|n| n >= 6), "incomplete HEVC recording: {stdout}");
+            assert!(stdout.contains("codec_name=hevc"), "ffprobe expected hevc, got:\n{stdout}");
+            assert!(stdout.contains("width=1280"), "ffprobe expected 1280, got:\n{stdout}");
+            assert!(stdout.contains("height=720"), "ffprobe expected 720, got:\n{stdout}");
+            let decode = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i", path.to_str().unwrap(), "-f", "null", "-"])
+                .output();
+            if let Ok(dec) = decode {
+                assert!(
+                    dec.status.success() && dec.stderr.is_empty(),
+                    "ffmpeg HEVC decode error: {}",
+                    String::from_utf8_lossy(&dec.stderr)
+                );
+            }
+        }
         engine.shutdown();
     }
 }
@@ -2556,32 +2729,40 @@ mod governor_tests {
     }
 }
 
-/// Uso de CPU (porcentaje de un núcleo) y memoria física del proceso.
+/// Uso de CPU (normalizado a todos los núcleos lógicos + un núcleo) y memoria física del proceso.
 #[derive(Default)]
 struct CpuSampler {
     last: Option<(Instant, f64)>,
-    cpu: f32,
+    cpu_norm: f32,
+    cpu_one_core: f32,
     mem: f32,
 }
 
 impl CpuSampler {
-    fn sample(&mut self) -> (f32, f32) {
+    fn logical_cpus() -> u32 {
+        std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1).max(1)
+    }
+
+    fn sample(&mut self) -> (f32, f32, u32, f32) {
+        let cores = Self::logical_cpus();
         let now = Instant::now();
         if self.last.is_some_and(|(t, _)| now.saturating_duration_since(t) < Duration::from_millis(900)) {
-            return (self.cpu, self.mem);
+            return (self.cpu_norm, self.cpu_one_core, cores, self.mem);
         }
         let total = platform::process::cpu_time_secs();
         if let Some((t, prev)) = self.last {
             let dt = now.saturating_duration_since(t).as_secs_f64();
             if dt > 0.0 {
-                self.cpu = (((total - prev).max(0.0) / dt) * 100.0) as f32;
+                let one_core = (((total - prev).max(0.0) / dt) * 100.0) as f32;
+                self.cpu_one_core = one_core;
+                self.cpu_norm = one_core / cores as f32;
             }
         }
         self.last = Some((now, total));
         if let Some(footprint) = platform::process::phys_footprint() {
             self.mem = footprint as f32 / (1024.0 * 1024.0);
         }
-        (self.cpu, self.mem)
+        (self.cpu_norm, self.cpu_one_core, cores, self.mem)
     }
 }
 
@@ -2696,4 +2877,151 @@ fn fps_and_resolution_switches_preserve_live_frames_and_shutdown_cleanly() {
         "engine shutdown took too long: {:?}",
         stop_begin.elapsed()
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires hardware encoder, FFmpeg and FFprobe"]
+fn replay_saves_decodable_av_and_keeps_recording_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 640;
+    cfg.video.height = 360;
+    cfg.output.record_dir = dir.path().to_string_lossy().into_owned();
+    cfg.output.replay_seconds = 2;
+    cfg.output.keyframe_interval_sec = 1;
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.start_replay(&cfg).unwrap();
+    assert!(!engine.is_recording());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine.replay_status().unwrap().0 < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let blocked = dir.path().join("not-a-folder");
+    std::fs::write(&blocked, b"keep").unwrap();
+    let failure = engine.save_replay(blocked.clone()).unwrap();
+    assert!(failure.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+    assert_eq!(std::fs::read(blocked).unwrap(), b"keep");
+    engine.start_record(&cfg).unwrap();
+    let result = engine.save_replay(dir.path().to_owned()).unwrap();
+    let path = result.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+    assert!(engine.is_recording());
+    let output = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let streams = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && streams.contains("video") && streams.contains("audio"), "{streams}");
+    for stream in streams.lines() {
+        let duration: f32 = stream.split(',').nth(1).unwrap().parse().unwrap();
+        assert!((1.5..=3.5).contains(&duration), "{streams}");
+    }
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-xerror", "-i"])
+            .arg(&path)
+            .args(["-f", "null", "-"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    engine.stop_record();
+    assert!(engine.replay_status().is_some());
+    engine.stop_replay();
+    assert!(engine.inner.session.lock().is_none());
+    engine.shutdown();
+    engine.wait_for_outputs();
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+#[ignore = "interactive fullscreen D3D11 fixture; run scripts/test-fullscreen.ps1"]
+fn exclusive_dxgi_game_focus_and_recovery() {
+    let fixture = std::env::var_os("PHOENIX_TEST_FULLSCREEN").expect("build the DXGI fixture first");
+    let mut child = std::process::Command::new(fixture).spawn().unwrap();
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let target = loop {
+        if let Some(w) = platform::cg::enumerate_game_windows(true).into_iter().find(|w| w.pid == pid) {
+            break w;
+        }
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline, "no fixture window");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let files = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.output.record_dir = files.path().to_string_lossy().into_owned();
+    cfg.video.width = 1280;
+    cfg.video.height = 720;
+    cfg.video.fps = 30;
+    let kind = SourceKind::Game {
+        executable: target.executable, title: target.title, show_cursor: false, fullscreen: true,
+    };
+    let key = CaptureKey::for_source(&kind).unwrap();
+    cfg.scenes[0].sources = vec![Source::new("Fullscreen", kind, (1280,720))];
+    let (engine, _preview) = Engine::new(&cfg);
+    let slot = engine.inner.captures.lock()[&key].slot.clone();
+    let recording = engine.start_record(&cfg).unwrap();
+    let mut counts = [0usize; 2];
+    let mut cleared = false;
+    let mut minimized = false;
+    let mut last = 0;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() { break status; }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("fullscreen fixture timed out");
+        }
+        let generation = slot.generation();
+        if generation != last {
+            last = generation;
+            if let Some(frame) = slot.get() {
+                let i = frame.height() / 2 * frame.stride() + frame.width() / 2 * 4;
+                let [b, g, r]: [u8; 3] = frame.bgra()[i..i+3].try_into().unwrap();
+                if r > 60 && g < 30 && b < 30 { counts[0] += 1; }
+                if g > 60 && r < 30 && b < 30 && minimized { counts[1] += 1; }
+            } else if counts[0] >= 3 {
+                cleared = true;
+            }
+        }
+        if cleared && !minimized && slot.get().is_none()
+            && !platform::cg::enumerate_windows().iter().any(|w| w.pid == pid)
+            && platform::cg::enumerate_game_windows(true).iter().any(|w| w.pid == pid)
+        {
+            minimized = true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    eprintln!("frames per phase {counts:?}, cleared={cleared}, minimized={minimized}, status={status}");
+    assert!(status.success() && counts.iter().all(|n| *n >= 3) && cleared && minimized);
+    assert!(slot.get().is_none(), "stale frame after exit");
+    engine.stop_record();
+    engine.shutdown();
+    engine.wait_for_outputs();
+    let decoded = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"]).arg(recording)
+        .args(["-an", "-vf", "crop=32:32,scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        .output().unwrap();
+    assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+    let mut phases = [0; 3];
+    for rgb in decoded.stdout.chunks_exact(3) {
+        let (r, g, b) = (rgb[0], rgb[1], rgb[2]);
+        if r > 60 && g < 35 && b < 35 && phases[1] == 0 {
+            phases[0] += 1;
+        } else if r < 35 && g < 35 && b < 35 && phases[0] > 0 && phases[2] == 0 {
+            phases[1] += 1;
+        } else if g > 60 && r < 35 && b < 35 && phases[1] > 0 {
+            phases[2] += 1;
+        }
+    }
+    eprintln!("decoded MP4 frames red / blank / green: {phases:?}");
+    assert!(phases.iter().all(|n| *n >= 10), "missing recorded phase {phases:?}");
 }

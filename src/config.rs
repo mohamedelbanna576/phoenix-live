@@ -263,11 +263,29 @@ pub enum EncoderKind {
 }
 
 impl EncoderKind {
-    #[cfg(target_os = "windows")]
-    pub const ALL: [EncoderKind; 2] = [EncoderKind::H264Hardware, EncoderKind::H264Software];
-    #[cfg(not(target_os = "windows"))]
     pub const ALL: [EncoderKind; 3] =
         [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
+
+    /// Whether hardware HEVC (H.265) encoding is actually available on this machine.
+    pub fn hevc_hardware_supported() -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            platform::media_win::has_hardware_hevc()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
+        }
+    }
+
+    /// Encoders actually supported on this hardware (never exposes unsupported codecs).
+    pub fn available() -> Vec<EncoderKind> {
+        if Self::hevc_hardware_supported() {
+            Self::ALL.to_vec()
+        } else {
+            vec![EncoderKind::H264Hardware, EncoderKind::H264Software]
+        }
+    }
 
     pub fn label(self) -> &'static str {
         if cfg!(target_os = "macos") {
@@ -411,11 +429,13 @@ pub struct VideoSettings {
     pub fps: u32,
     /// Limita el preview a 30 fps cuando no se emite ni se graba.
     pub eco_preview: bool,
+    /// Aceleración por GPU (Direct3D 11 en Windows; Metal siempre activo en macOS).
+    pub gpu_compositing: bool,
 }
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 30, eco_preview: true }
+        Self { width: 1920, height: 1080, fps: 30, eco_preview: true, gpu_compositing: true }
     }
 }
 
@@ -473,16 +493,52 @@ pub enum TransitionKind {
     Fade,
     /// La escena saliente se funde a negro y la entrante aparece desde negro.
     FadeToBlack,
+    /// Barrido de izquierda a derecha (GPU Direct3D 11).
+    SwipeLeft,
+    /// Barrido de derecha a izquierda (GPU Direct3D 11).
+    SwipeRight,
+    /// Deslizamiento hacia la izquierda (GPU Direct3D 11).
+    SlideLeft,
+    /// Deslizamiento hacia la derecha (GPU Direct3D 11).
+    SlideRight,
+    /// Transición por luminancia (Luma Wipe, GPU Direct3D 11).
+    LumaWipe,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 3] = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::FadeToBlack];
+    pub const ALL: [TransitionKind; 8] = [
+        TransitionKind::Cut,
+        TransitionKind::Fade,
+        TransitionKind::FadeToBlack,
+        TransitionKind::SwipeLeft,
+        TransitionKind::SwipeRight,
+        TransitionKind::SlideLeft,
+        TransitionKind::SlideRight,
+        TransitionKind::LumaWipe,
+    ];
+
+    /// Transitions actually supported by the active platform compositor.
+    pub fn available() -> &'static [TransitionKind] {
+        #[cfg(target_os = "windows")]
+        {
+            &Self::ALL
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            &[TransitionKind::Cut, TransitionKind::Fade, TransitionKind::FadeToBlack]
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             TransitionKind::Cut => tr("Corte", "Cut"),
             TransitionKind::Fade => tr("Fundido", "Fade"),
             TransitionKind::FadeToBlack => tr("Fundido a negro", "Fade to black"),
+            TransitionKind::SwipeLeft => tr("Barrido izquierda", "Swipe left"),
+            TransitionKind::SwipeRight => tr("Barrido derecha", "Swipe right"),
+            TransitionKind::SlideLeft => tr("Deslizar izquierda", "Slide left"),
+            TransitionKind::SlideRight => tr("Deslizar derecha", "Slide right"),
+            TransitionKind::LumaWipe => tr("Barrido de luminancia", "Luma wipe"),
         }
     }
 }
@@ -524,6 +580,8 @@ pub struct OutputSettings {
     pub record_dir: String,
     pub record_quality: RecordQuality,
     pub record_codec: RecordCodec,
+    pub replay_seconds: u32,
+    pub replay_memory_mb: u32,
     /// Reintentar la conexión automáticamente si un destino se cae.
     pub auto_reconnect: bool,
     /// Reintentos de la conexión de Twitch Enhanced antes de pedir a Twitch
@@ -550,6 +608,8 @@ impl Default for OutputSettings {
             audio_bitrate_kbps: 160,
             record_dir,
             record_quality: RecordQuality::High,
+            replay_seconds: 30,
+            replay_memory_mb: 128,
             record_codec: RecordCodec::default(),
             auto_reconnect: true,
             // ≈10 minutos de reintentos (ver `output::retry_delay`).
@@ -572,7 +632,13 @@ pub struct AudioSettings {
     /// Filtro de graves y compresor en el micrófono (evitan los golpes de aire
     /// y que la voz sature al acercarse o subir el tono).
     pub voice_processing: bool,
+    pub mic_eq_db: [i8; 3],
+    pub mic_gate_db: Option<i8>,
+    pub mic_expander: bool,
     pub system_enabled: bool,
+    /// None selects desktop loopback. A path restricts Windows audio to one process tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_application: Option<String>,
     pub system_volume: f32,
     pub system_muted: bool,
 }
@@ -585,9 +651,13 @@ impl Default for AudioSettings {
             mic_volume: 1.0,
             mic_muted: false,
             voice_processing: true,
+            mic_eq_db: [0; 3],
+            mic_gate_db: None,
+            mic_expander: false,
             // Desactivado de serie: requiere el permiso de grabación de pantalla y
             // es mejor pedirlo cuando el usuario lo activa, no al primer arranque.
             system_enabled: false,
+            system_application: None,
             system_volume: 1.0,
             system_muted: false,
         }
@@ -861,6 +931,16 @@ pub enum SourceKind {
         uuid: Option<String>,
     },
     Window { window_id: u32, title: String },
+    /// Bind to one game window across launches without persisting a reusable HWND.
+    Game {
+        executable: String,
+        title: String,
+        #[serde(default)]
+        show_cursor: bool,
+        /// Explicitly opt in to foreground monitor capture. Old scenes stay window-only.
+        #[serde(default)]
+        fullscreen: bool,
+    },
     Camera { device_id: String },
     Image { path: String },
     /// Archivo de vídeo; su audio entra en la mezcla salvo que esté silenciado.
@@ -951,8 +1031,35 @@ impl Mask {
     }
 }
 
-/// Efectos de las fuentes con imagen: quitar el fondo (cámara), máscara,
-/// borde y sombra. Se aplican en la GPU al componer.
+/// Modo de recorte de color (croma / clave de color / clave de luminancia) en GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyMode {
+    #[default]
+    None,
+    /// Croma (espacio Cb/Cr, ideal para pantalla verde o azul).
+    Chroma,
+    /// Clave de color (distancia RGB directa).
+    Color,
+    /// Clave de luminancia (recorta zonas oscuras).
+    Luma,
+}
+
+impl KeyMode {
+    pub const ALL: [KeyMode; 4] = [KeyMode::None, KeyMode::Chroma, KeyMode::Color, KeyMode::Luma];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyMode::None => tr("Ninguno", "None"),
+            KeyMode::Chroma => tr("Croma (Chroma key)", "Chroma key"),
+            KeyMode::Color => tr("Clave de color", "Color key"),
+            KeyMode::Luma => tr("Clave de luminancia", "Luma key"),
+        }
+    }
+}
+
+/// Efectos y filtros de las fuentes con imagen: quitar el fondo, máscara,
+/// borde, sombra, transformación, corrección de color, nitidez y croma. Se
+/// aplican en la GPU al componer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Effects {
@@ -967,6 +1074,34 @@ pub struct Effects {
     pub border_width: f32,
     pub border_rgb: u32,
     pub shadow: bool,
+    /// Rotación en grados (-360..=360).
+    pub rotation_deg: f32,
+    /// Volteo horizontal (espejo).
+    pub flip_h: bool,
+    /// Volteo vertical.
+    pub flip_v: bool,
+    /// Brillo (-1.0..=1.0, 0.0 = neutro).
+    pub brightness: f32,
+    /// Contraste (0.0..=3.0, 1.0 = neutro).
+    pub contrast: f32,
+    /// Saturación (0.0..=3.0, 1.0 = neutro).
+    pub saturation: f32,
+    /// Gamma (0.2..=3.0, 1.0 = neutro).
+    pub gamma: f32,
+    /// Tono / Matiz en grados (-180..=180, 0.0 = neutro).
+    pub hue_deg: f32,
+    /// Nitidez / enfoque (0.0..=1.0, 0.0 = desactivado).
+    pub sharpen: f32,
+    /// Modo de recorte por clave (croma, color o luminancia).
+    pub key_mode: KeyMode,
+    /// Color clave en 0xRRGGBB (verde croma por defecto).
+    pub key_rgb: u32,
+    /// Similitud de color clave (0.0..=1.0).
+    pub key_similarity: f32,
+    /// Suavizado de borde de la clave (0.0..=1.0).
+    pub key_smoothness: f32,
+    /// Reducción de contaminación de color (spill) en croma (0.0..=1.0).
+    pub key_spill: f32,
 }
 
 impl Default for Effects {
@@ -979,6 +1114,20 @@ impl Default for Effects {
             border_width: 0.0,
             border_rgb: 0xFFFFFF,
             shadow: false,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            gamma: 1.0,
+            hue_deg: 0.0,
+            sharpen: 0.0,
+            key_mode: KeyMode::None,
+            key_rgb: 0x00FF00,
+            key_similarity: 0.35,
+            key_smoothness: 0.08,
+            key_spill: 0.15,
         }
     }
 }
@@ -988,6 +1137,24 @@ impl Effects {
         *self == Effects::default()
     }
 
+    /// Resets transform, color correction, sharpen, and keying filters to neutral defaults.
+    pub fn reset_filters(&mut self) {
+        let d = Self::default();
+        self.rotation_deg = d.rotation_deg;
+        self.flip_h = d.flip_h;
+        self.flip_v = d.flip_v;
+        self.brightness = d.brightness;
+        self.contrast = d.contrast;
+        self.saturation = d.saturation;
+        self.gamma = d.gamma;
+        self.hue_deg = d.hue_deg;
+        self.sharpen = d.sharpen;
+        self.key_mode = d.key_mode;
+        self.key_rgb = d.key_rgb;
+        self.key_similarity = d.key_similarity;
+        self.key_smoothness = d.key_smoothness;
+        self.key_spill = d.key_spill;
+    }
 }
 
 /// Posición, tamaño, recorte y visibilidad de una fuente en un lienzo.
@@ -1289,6 +1456,7 @@ impl SourceKind {
             self,
             SourceKind::Display { .. }
                 | SourceKind::Window { .. }
+                | SourceKind::Game { .. }
                 | SourceKind::Camera { .. }
                 | SourceKind::Image { .. }
                 | SourceKind::Video { .. }
@@ -1304,6 +1472,7 @@ impl SourceKind {
     pub fn type_label(&self) -> &'static str {
         match self {
             SourceKind::Display { .. } => tr("Pantalla", "Screen"),
+            SourceKind::Game { .. } => tr("Captura de juego", "Game capture"),
             SourceKind::Window { .. } => tr("Ventana", "Window"),
             SourceKind::Camera { .. } => tr("Cámara", "Camera"),
             SourceKind::Image { .. } => tr("Imagen", "Image"),
@@ -1883,15 +2052,13 @@ impl Config {
         if self.scenes.is_empty() {
             self.scenes.push(Scene::new(tr("Escena", "Scene")));
         }
-        // Media Foundation currently requests H.264 CBR on Windows, including
-        // for profiles imported from macOS or OBS.
+        // Only keep HEVC on Windows if a hardware HEVC encoder MFT is actually available.
         #[cfg(target_os = "windows")]
-        {
+        if !EncoderKind::hevc_hardware_supported() {
             if self.output.encoder.is_hevc() {
                 self.output.encoder = EncoderKind::H264Hardware;
             }
             self.output.record_codec = RecordCodec::H264;
-            self.output.rate_control = RateControl::Cbr;
         }
         self.video.fps = self.video.fps.clamp(1, 120);
         self.video.width = self.video.width.clamp(160, 7680) & !1;
@@ -1904,6 +2071,8 @@ impl Config {
         if !AUDIO_BITRATES.contains(&self.output.audio_bitrate_kbps) {
             self.output.audio_bitrate_kbps = 160;
         }
+        self.audio.mic_eq_db = self.audio.mic_eq_db.map(|x| x.clamp(-12, 12));
+        self.audio.mic_gate_db = self.audio.mic_gate_db.map(|x| x.clamp(-75, -15));
         self.audio.mic_volume = finite_clamp(self.audio.mic_volume, 1.0, 0.0, 2.0);
         self.audio.system_volume = finite_clamp(self.audio.system_volume, 1.0, 0.0, 2.0);
         self.ui.dock_height = if self.ui.dock_height.is_finite() && self.ui.dock_height > 0.0 {
@@ -1969,6 +2138,17 @@ impl Config {
                 }
                 source.effects.radius = finite_clamp(source.effects.radius, 32.0, 0.0, 8192.0);
                 source.effects.border_width = finite_clamp(source.effects.border_width, 0.0, 0.0, 512.0);
+                source.effects.rotation_deg = finite_clamp(source.effects.rotation_deg, 0.0, -360.0, 360.0);
+                source.effects.brightness = finite_clamp(source.effects.brightness, 0.0, -1.0, 1.0);
+                source.effects.contrast = finite_clamp(source.effects.contrast, 1.0, 0.0, 3.0);
+                source.effects.saturation = finite_clamp(source.effects.saturation, 1.0, 0.0, 3.0);
+                source.effects.gamma = finite_clamp(source.effects.gamma, 1.0, 0.2, 3.0);
+                source.effects.hue_deg = finite_clamp(source.effects.hue_deg, 0.0, -180.0, 180.0);
+                source.effects.sharpen = finite_clamp(source.effects.sharpen, 0.0, 0.0, 1.0);
+                source.effects.key_rgb &= 0x00FF_FFFF;
+                source.effects.key_similarity = finite_clamp(source.effects.key_similarity, 0.35, 0.0, 1.0);
+                source.effects.key_smoothness = finite_clamp(source.effects.key_smoothness, 0.08, 0.0, 1.0);
+                source.effects.key_spill = finite_clamp(source.effects.key_spill, 0.15, 0.0, 1.0);
                 match &mut source.kind {
                     SourceKind::Text { size, .. } => *size = finite_clamp(*size, 48.0, 4.0, 2000.0),
                     SourceKind::Chat(style) => style.size = finite_clamp(style.size, ChatOverlayStyle::SIZE, 8.0, 500.0),
@@ -2227,14 +2407,21 @@ mod tests {
     fn windows_output_matches_media_foundation() {
         let mut cfg = Config::default();
         assert_eq!(cfg.output.record_codec, RecordCodec::H264);
-        assert!(!EncoderKind::ALL.contains(&EncoderKind::HevcHardware));
+        assert!(cfg.video.gpu_compositing);
+        let hevc_ok = EncoderKind::hevc_hardware_supported();
+        assert_eq!(EncoderKind::available().contains(&EncoderKind::HevcHardware), hevc_ok);
         cfg.output.encoder = EncoderKind::HevcHardware;
         cfg.output.record_codec = RecordCodec::Hevc;
         cfg.output.rate_control = RateControl::Abr;
         cfg.normalize();
-        assert_eq!(cfg.output.encoder, EncoderKind::H264Hardware);
-        assert_eq!(cfg.output.record_codec, RecordCodec::H264);
-        assert_eq!(cfg.output.rate_control, RateControl::Cbr);
+        assert_eq!(cfg.output.rate_control, RateControl::Abr);
+        if hevc_ok {
+            assert_eq!(cfg.output.encoder, EncoderKind::HevcHardware);
+            assert_eq!(cfg.output.record_codec, RecordCodec::Hevc);
+        } else {
+            assert_eq!(cfg.output.encoder, EncoderKind::H264Hardware);
+            assert_eq!(cfg.output.record_codec, RecordCodec::H264);
+        }
         cfg.output.encoder = EncoderKind::H264Software;
         cfg.normalize();
         assert_eq!(cfg.output.encoder, EncoderKind::H264Software);

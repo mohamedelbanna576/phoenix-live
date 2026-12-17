@@ -1,4 +1,5 @@
 pub mod audio;
+mod mic_filters;
 #[cfg(target_os = "macos")]
 pub mod browser;
 #[cfg(target_os = "windows")]
@@ -70,6 +71,11 @@ pub fn start_capture(
             let target = ScreenTarget::Display { display: display.clone(), cursor: *cursor };
             Arc::new(ScreenCapture::start(target, Some(slot), None, video, Some(consuming.clone())))
         }
+        #[cfg(target_os = "windows")]
+        CaptureKey::Game { executable, title, cursor, fullscreen } => {
+            let target = ScreenTarget::Game { executable: executable.clone(), title: title.clone(), cursor: *cursor, fullscreen: *fullscreen };
+            Arc::new(ScreenCapture::start(target, Some(slot), None, video, Some(consuming.clone())))
+        }
         CaptureKey::Window(id) => {
             let target = ScreenTarget::Window(*id);
             Arc::new(ScreenCapture::start(target, Some(slot), None, video, Some(consuming.clone())))
@@ -88,6 +94,7 @@ pub fn start_mic(device: Option<&str>, input: Arc<AudioInput>) -> Option<Arc<dyn
     Some(Arc::new(devices::AvCapture::microphone(device, input)))
 }
 
+#[cfg(target_os = "macos")]
 pub fn start_system_audio(input: Arc<AudioInput>) -> Option<Arc<dyn Any + Send + Sync>> {
     let video = VideoSettings::default();
     Some(Arc::new(devices::ScreenCapture::start(devices::ScreenTarget::SystemAudio, None, Some(input), &video, None)))

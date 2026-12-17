@@ -679,8 +679,13 @@ fn gpu_panel_explains_and_fixes(cx: &mut TestAppContext) {
         m.stats.gpu.utilization = Some(97.);
         m.stats.gpu.utilization_avg = Some(97.);
         m.stats.gpu.low_power_mode = true;
-        m.stats.encoders =
-            vec![EncoderStatus { canvas: Canvas::Main, kind: EncoderKind::H264Software, hardware: Some(false), detail: None }];
+        m.stats.encoders = vec![EncoderStatus {
+            canvas: Canvas::Main,
+            kind: EncoderKind::H264Software,
+            hardware: Some(false),
+            detail: None,
+            name: None,
+        }];
     });
     cx.update_window(handle, |_, window, cx| frame(window, cx)).unwrap();
     let mut vcx = gpui_kit::VisualTestContext::from_window(handle, cx);

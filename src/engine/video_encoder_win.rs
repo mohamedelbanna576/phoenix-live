@@ -6,7 +6,7 @@ use super::sys::PixelBuffer;
 use crate::config::{EncoderKind, H264Profile, RateControl};
 use anyhow::Result;
 use parking_lot::Mutex;
-use platform::media_win::H264Encoder;
+use platform::media_win::{EncoderRateControl, H264Encoder, VideoCodec};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -104,6 +104,8 @@ impl KeyframeClock {
 pub struct VideoEncoder {
     inner: Mutex<H264Encoder>,
     hardware: bool,
+    hevc: bool,
+    name: String,
     sink: PacketSink,
     cfg: VideoEncoderConfig,
     track: u8,
@@ -135,8 +137,18 @@ impl VideoEncoder {
             H264Profile::Main => 1,
             H264Profile::High => 2,
         };
+        let codec = if cfg.kind.is_hevc() { VideoCodec::Hevc } else { VideoCodec::H264 };
         let prefer_hardware = !matches!(cfg.kind, EncoderKind::H264Software);
-        let enc = H264Encoder::new(
+        let rate_control = if cfg.quality.is_some() {
+            EncoderRateControl::Quality
+        } else {
+            match cfg.rate_control {
+                RateControl::Cbr => EncoderRateControl::Cbr,
+                RateControl::Abr => EncoderRateControl::Vbr,
+            }
+        };
+        let enc = H264Encoder::new_configured(
+            codec,
             cfg.width,
             cfg.height,
             cfg.fps,
@@ -144,11 +156,18 @@ impl VideoEncoder {
             cfg.keyframe_sec,
             profile_code,
             prefer_hardware,
+            rate_control,
+            cfg.real_time,
+            cfg.quality,
         )?;
         let hardware = enc.is_hardware();
+        let hevc = enc.is_hevc();
+        let name = enc.name().to_string();
         Ok(Self {
             inner: Mutex::new(enc),
             hardware,
+            hevc,
+            name,
             sink,
             cfg: cfg.clone(),
             track,
@@ -161,6 +180,10 @@ impl VideoEncoder {
 
     pub fn hardware(&self) -> Option<bool> {
         Some(self.hardware)
+    }
+
+    pub fn name(&self) -> Option<String> {
+        Some(self.name.clone())
     }
 
     pub fn bitrate_kbps(&self) -> u32 {
@@ -194,26 +217,7 @@ impl VideoEncoder {
         };
         match encoded {
             Ok(packets) => {
-                for pkt in packets {
-                    if let Some(avcc) = &pkt.avcc_header {
-                        (self.sink)(flv::video_sequence_header_track(avcc, false, self.track));
-                    }
-                    if let Some(mp) = flv::video_frame_track(
-                        pkt.avcc_nalus.len(),
-                        pkt.keyframe,
-                        pkt.pts_ms as u32,
-                        0,
-                        false,
-                        self.track,
-                        |dst| {
-                            dst.extend_from_slice(&pkt.avcc_nalus);
-                            true
-                        },
-                    ) {
-                        (self.sink)(mp);
-                        self.encoded.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
+                self.deliver(packets);
                 true
             }
             Err(err) => {
@@ -226,11 +230,43 @@ impl VideoEncoder {
         }
     }
 
+    fn deliver(&self, packets: Vec<platform::media_win::EncodedH264>) {
+        for pkt in packets {
+            if let Some(avcc) = &pkt.avcc_header {
+                (self.sink)(flv::video_sequence_header_track(avcc, self.hevc, self.track));
+            }
+            if let Some(mp) = flv::video_frame_track(
+                pkt.avcc_nalus.len(),
+                pkt.keyframe,
+                pkt.pts_ms as u32,
+                0,
+                self.hevc,
+                self.track,
+                |dst| {
+                    dst.extend_from_slice(&pkt.avcc_nalus);
+                    true
+                },
+            ) {
+                (self.sink)(mp);
+                self.encoded.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn frames_encoded(&self) -> u64 {
         self.encoded.load(Ordering::Relaxed)
     }
 
     pub fn frames_failed(&self) -> u64 {
         self.failed.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for VideoEncoder {
+    fn drop(&mut self) {
+        let pending = self.inner.get_mut().finish();
+        if !std::thread::panicking() {
+            self.deliver(pending);
+        }
     }
 }

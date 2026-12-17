@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "macos")]
 pub use platform::cf::{as_cfdict, dict, set_bool};
+#[allow(unused_imports)]
 pub use platform::cv::{BufferPool, ColorMatrix, PixelBuffer};
 
 /// Ejecuta `f` dentro de un `autoreleasepool` en macOS (en Windows es directo).
@@ -79,6 +80,23 @@ pub fn is_black(frame: &PixelBuffer) -> bool {
     let (w, h) = (frame.width(), frame.height());
     if w == 0 || h == 0 {
         return false;
+    }
+    // Never force a GPU-to-CPU readback just for periodic health checks.
+    if frame.is_gpu() {
+        return false;
+    }
+    if let Some((data, y_stride, _, _, _)) = frame.nv12_cpu_planes() {
+        for gy in 0..27 {
+            let y = (gy * 2 + 1) * h / 54;
+            for gx in 0..48 {
+                let x = (gx * 2 + 1) * w / 96;
+                let Some(&luma) = data.get(y * y_stride + x) else { return false };
+                if luma > 30 {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
     let data = frame.bgra();
     let stride = frame.stride();

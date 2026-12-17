@@ -1160,6 +1160,8 @@ mod tests {
         mp4.finish().unwrap();
         let bytes = mp4.w.into_inner();
         let (descriptions, stsc) = video_descriptions(&bytes);
+        #[cfg(target_os = "windows")]
+        assert_eq!(video_samples_in_moov(&bytes, 0), 60, "lost frames during encoder shutdown");
         assert_eq!(descriptions, 2, "Main y High tienen SPS distintos");
         assert_eq!(stsc.len(), 2);
         if let Some(path) = std::env::var_os("PHOENIX_LIVE_MP4_OUT") {
@@ -1303,4 +1305,151 @@ mod tests {
         rebase.feed(&flv::video_frame(&nal, false, 5073, 0, false), &mut log).unwrap();
         assert_eq!(log.0, vec![('v', 0), ('a', 11), ('v', 33)]);
     }
+}
+
+/// Rolling encoded media. Eviction always advances to a decodable video keyframe.
+pub(super) struct Replay {
+    info: StreamInfo,
+    duration_ms: u32,
+    limit: usize,
+    video_header: Option<MediaPacket>,
+    queue: std::collections::VecDeque<MediaPacket>,
+    bytes: usize,
+    saving: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Replay {
+    pub fn new(info: StreamInfo, seconds: u32, memory_mb: u32) -> Self {
+        Self {
+            info,
+            duration_ms: seconds.clamp(1, 300) * 1000,
+            limit: memory_mb.clamp(16, 512) as usize * 1024 * 1024,
+            video_header: None,
+            queue: Default::default(),
+            bytes: 0,
+            saving: Arc::default(),
+        }
+    }
+
+    fn cost(packet: &MediaPacket) -> usize {
+        packet.data.len() + std::mem::size_of::<MediaPacket>()
+    }
+
+    pub fn push(&mut self, packet: &MediaPacket) {
+        if packet.track != 0 || packet.kind == PacketKind::Script {
+            return;
+        }
+        if packet.header {
+            if packet.kind == PacketKind::Video && self.video_header.as_ref().is_none_or(|h| h.data != packet.data) {
+                self.queue.clear();
+                self.bytes = 0;
+                self.video_header = Some(packet.clone());
+            }
+            return;
+        }
+        if self.video_header.is_none() {
+            return;
+        }
+        let key = packet.kind == PacketKind::Video && packet.keyframe;
+        if self.queue.is_empty() && !key {
+            return;
+        }
+        self.bytes += Self::cost(packet);
+        self.queue.push_back(packet.clone());
+        if key {
+            // Keep the keyframe immediately before the requested start.
+            let discard = self
+                .queue
+                .iter()
+                .rposition(|p| {
+                    p.kind == PacketKind::Video && p.keyframe && packet.ts_ms.wrapping_sub(p.ts_ms) >= self.duration_ms
+                })
+                .unwrap_or(0);
+            for p in self.queue.drain(..discard) {
+                self.bytes -= Self::cost(&p);
+            }
+        }
+        while self.bytes > self.limit || self.queue.front().is_some_and(|p| p.kind != PacketKind::Video || !p.keyframe)
+        {
+            let Some(old) = self.queue.pop_front() else { break };
+            self.bytes -= Self::cost(&old);
+        }
+    }
+
+    pub fn status(&self) -> (u32, usize) {
+        let span = self
+            .queue
+            .front()
+            .zip(self.queue.back())
+            .map_or(0, |(a, b)| (b.ts_ms.wrapping_sub(a.ts_ms) as i32).max(0) as u32);
+        (span / 1000, self.bytes)
+    }
+
+    pub fn save(&self, dir: PathBuf, workers: &OutputWorkers) -> Result<std::sync::mpsc::Receiver<Result<PathBuf>>> {
+        anyhow::ensure!(!self.queue.is_empty(), "Waiting for a video keyframe");
+        anyhow::ensure!(!self.saving.swap(true, Ordering::AcqRel), "A replay is already being saved");
+        let saving = self.saving.clone();
+        let packets = self.video_header.iter().chain(&self.queue).cloned().collect::<Vec<_>>();
+        let info = StreamInfo {
+            width: self.info.width,
+            height: self.info.height,
+            fps: self.info.fps,
+            video_kbps: self.info.video_kbps,
+            audio_kbps: self.info.audio_kbps,
+            hevc: self.info.hevc,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("phoenix-save-replay".into())
+            .spawn(move || {
+                let result = (|| -> Result<PathBuf> {
+                    std::fs::create_dir_all(&dir)?;
+                    check_free_space(&dir)?;
+                    let temp = tempfile::NamedTempFile::new_in(&dir)?;
+                    let mut mp4 = Mp4Writer::new(BufWriter::with_capacity(1 << 20, temp.reopen()?), &info)?;
+                    let mut state = Rebase::default();
+                    for packet in &packets {
+                        state.feed(packet, &mut mp4)?;
+                    }
+                    mp4.finish()?;
+                    drop(mp4);
+                    let path = unique_path(&dir, "replay.mp4");
+                    temp.persist_noclobber(&path)?;
+                    Ok(path)
+                })();
+                saving.store(false, Ordering::Release);
+                let _ = tx.send(result);
+            })
+            .inspect_err(|_| self.saving.store(false, Ordering::Release))?;
+        workers.track(worker);
+        Ok(rx)
+    }
+}
+
+#[test]
+fn replay_limits_reset_on_changed_headers_and_keep_complete_gops() {
+    use super::flv;
+    let mut buffer = Replay::new(
+        StreamInfo { width: 640, height: 360, fps: 30, video_kbps: 1000, audio_kbps: 128, hevc: false },
+        2,
+        16,
+    );
+    let header = flv::video_sequence_header_track(&[1, 0x64, 0, 0x1f], false, 0);
+    buffer.push(&header);
+    let frame = |ts| flv::video_frame(&[1, 2, 3], ts % 1000 == 0, ts, 0, false);
+    buffer.push(&frame(500));
+    assert!(buffer.queue.is_empty());
+    for i in 1..=10 {
+        buffer.push(&frame(i * 500));
+    }
+    assert_eq!(buffer.queue.front().unwrap().ts_ms, 3000);
+    assert_eq!(buffer.status().0, 2);
+    buffer.push(&header);
+    assert_eq!(buffer.status().0, 2);
+    buffer.limit = Replay::cost(&frame(0)) * 2;
+    buffer.push(&frame(5500));
+    assert!(buffer.bytes <= buffer.limit);
+    assert!(buffer.queue.front().unwrap().keyframe);
+    buffer.push(&flv::video_sequence_header_track(&[1, 0x4d, 0, 0x1f], false, 0));
+    assert_eq!(buffer.status(), (0, 0));
 }
