@@ -42,6 +42,16 @@ int main() {
     for (int phase = 0; phase < 2; ++phase) {
         ShowWindow(window, SW_RESTORE);
         SetForegroundWindow(window);
+        // Windows can deny foreground activation to a background test runner.
+        // Leave time to focus the fixture manually. Never score a windowed fallback.
+        const auto waiting = GetTickCount64();
+        if (GetForegroundWindow() != window) {
+            fprintf(stderr, "Focus the Phoenix DXGI fixture window to continue.\n");
+        }
+        while (GetForegroundWindow() != window && GetTickCount64() - waiting < 3000) {
+            pump();
+            Sleep(20);
+        }
         pump();
         hr = swap->SetFullscreenState(TRUE, nullptr);
         BOOL fullscreen = FALSE;

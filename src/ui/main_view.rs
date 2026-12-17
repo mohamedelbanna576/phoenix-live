@@ -3179,6 +3179,14 @@ pub fn preflight_problems(config: &Config, mic_live: bool, health: &[(u64, Frame
     for (id, state) in health {
         let Some(source) = scene.sources.iter().find(|s| s.id == *id) else { continue };
         match state {
+            #[cfg(target_os = "windows")]
+            FrameHealth::Missing if matches!(source.kind, SourceKind::Game { fullscreen: true, .. }) => {
+                problems.push(trf!(
+                    "«{}» espera al juego. Vuelve al juego a pantalla completa para capturar el monitor. Mientras tanto se verán las capas inferiores.",
+                    "“{}” is waiting for the game. Return to the fullscreen game to capture its monitor. Layers underneath are visible until then.",
+                    source.name
+                ));
+            }
             FrameHealth::Missing => problems.push(trf!(
                 "«{}» no muestra imagen: revisa el permiso, el dispositivo o la ventana capturada.",
                 "“{}” shows no image: check the permission, the device or the captured window.",
