@@ -1,14 +1,14 @@
 # Phoenix Live — Development Status & Handoff
 
 - **Repository**: `https://github.com/mohamedelbanna576/phoenix-live`
-- **Current branch**: `codex/windows-studio`
-- **Current Pull Request**: [#1](https://github.com/mohamedelbanna576/phoenix-live/pull/1) (`codex/windows-studio` → `main`, development branch)
+- **Release**: `v0.5.0`
+- **Development pull request**: [#1](https://github.com/mohamedelbanna576/phoenix-live/pull/1) (`codex/windows-studio` → `main`, development branch)
 
 ## Fullscreen capture · 17 December 2026
 
 Windows revision 7e4c773 passed 259 application and 12 platform tests, excluding the two external Twitch tests. The new [fullscreen source](WINDOWS-STUDIO.md#fullscreen-games) duplicates the selected monitor only while the selected window is foreground and fullscreen. Existing scenes continue using their window capture path. The D3D11 fixture and decoded MP4 test cover focus loss, minimized discovery, resume and exit. Real game compatibility and protection policies vary by title. The published OBS workload predates this change.
 
-Revision 25a37a3 adds a preflight message for the waiting state. The release build succeeded and 259 application plus 12 platform checks passed with the interactive fullscreen case isolated and Twitch network tests excluded. The separate fullscreen rerun failed at the fixture's SetFullscreenState request with 0x887A0022 before game frames could be produced. The local release RTMP receiver connected during testing, but the fixture also lacked foreground focus for that trial. End-to-end fullscreen streaming remains unverified.
+Revision 25a37a3 adds a preflight message for the waiting state. The release build succeeded and 259 application plus 12 platform checks passed with the interactive fullscreen case isolated and Twitch network tests excluded. The separate fullscreen rerun failed at the fixture's SetFullscreenState request with 0x887A0022 before game frames could be produced. The local release RTMP receiver connected during testing, but the fixture also lacked foreground focus for that trial. On a subsequent rerun with the fixture explicitly focused, DXGI reported fullscreen twice and FFmpeg decoded 76 red, 58 blank and 78 green frames. End-to-end fullscreen streaming remains unverified.
 
 ## Development snapshot · 16 December 2026
 

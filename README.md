@@ -18,10 +18,10 @@
 
 ## Get Phoenix Live
 
-| Platform | Download 0.4.1 | Open the app |
+| Platform | Download 0.5.0 | Open the app |
 | --- | --- | --- |
-| **Windows 10 / 11** · x64 | [Windows ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.4.1/PhoenixLive-0.4.1-windows-x64.zip) | Extract and launch `PhoenixLive.exe`. |
-| **macOS 14+** · Apple Silicon | [macOS ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.4.1/PhoenixLive-0.4.1-macos-arm64.zip) | Extract and move `Phoenix Live.app` to Applications. |
+| **Windows 10 / 11** · x64 | [Windows ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.0/PhoenixLive-0.5.0-windows-x64.zip) | Extract and launch `PhoenixLive.exe`. |
+| **macOS 14+** · Apple Silicon | [macOS ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.0/PhoenixLive-0.5.0-macos-arm64.zip) | Extract and move `Phoenix Live.app` to Applications. |
 
 > [!NOTE]
 > Sign in to GitHub with repository access to download [releases and SHA-256 checksums](https://github.com/mohamedelbanna576/phoenix-live/releases). Updates are manual while this repository is private. The Windows executable is unsigned. The Mac build is ad-hoc signed without Apple notarization, so Gatekeeper may block it.
@@ -50,20 +50,20 @@
 | Capability | Windows | macOS |
 | --- | --- | --- |
 | Capture | DXGI and Windows capture APIs | ScreenCaptureKit and AVFoundation |
-| Composition | CPU in BGRA, DirectX interface | Metal on shared GPU surfaces |
-| Encoding | H.264 via Media Foundation, hardware or software | H.264 and HEVC via VideoToolbox |
-| Web overlays | Capture a browser window | Native browser source |
+| Composition | D3D11 with CPU fallback | Metal on shared GPU surfaces |
+| Encoding | H.264 and hardware-dependent HEVC recording | H.264 and HEVC via VideoToolbox |
+| Web overlays | WebView2 visual overlays | Native browser source |
 | Camera background removal | Unavailable | Supported |
 
 The app supports English and Spanish. Twitch and YouTube sign-in require [platform credentials](docs/DEVELOPMENT.md#platform-credentials). You can stream with a key without configuring OAuth.
 
 </details>
 
-### Windows development preview
+### New in 0.5.0 on Windows
 
-[Try D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) in a build from this branch. This branch enables both paths by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition. The published v0.4.1 packages predate these changes.
+[D3D11 encoding and Windows Graphics Capture](docs/WINDOWS-STUDIO.md) are enabled by default on supported Windows systems. Source properties include GPU color controls, transforms and keying. Swipe, slide and luma wipe also work with CPU composition.
 
-| Preview feature | How to try it |
+| Feature | How to try it |
 | --- | --- |
 | Windowed games | Select the game window and choose whether to capture its cursor. |
 | Fullscreen games | Choose **Fullscreen game (monitor)** and return to the game. This captures the focused game’s monitor, including visible overlays. [Test and limits](docs/WINDOWS-STUDIO.md#fullscreen-games) |

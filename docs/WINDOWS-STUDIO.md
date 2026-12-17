@@ -33,7 +33,7 @@ Run this from an x64 Visual Studio Developer PowerShell with FFmpeg installed. T
 
 On 17 December 2026, the D3D11 fixture requested fullscreen twice at 1920 × 1080 and checked DXGI fullscreen state throughout presentation. It minimized between passes and exited after the second. Phoenix recorded a 1280 × 720 MP4 at 30 fps. In one run FFmpeg decoded 78 red, 48 blank and 79 green center samples in order. The test also checked source clearing and minimized-window discovery. This verifies the DXGI fullscreen API path on the test laptop. Windows fullscreen optimizations may affect presentation. Physical scanout exclusivity, commercial anti-cheat titles, protected surfaces, HDR, mixed-DPI monitors and other graphics APIs still need independent testing.
 
-A later repeat could not obtain foreground focus and returned 0x887A0022 before the first fullscreen frame. The local RTMP trial also stopped at that step. Treat this as experimental and confirm a recording on the intended game before going live.
+A later repeat could not obtain foreground focus and returned 0x887A0022 before the first fullscreen frame. Activating the test window resolved the recording test on a subsequent run. The separate fullscreen RTMP trial remained inconclusive. Treat this as experimental and confirm a recording on the intended game before going live.
 
 ## Reproduce the checks
 

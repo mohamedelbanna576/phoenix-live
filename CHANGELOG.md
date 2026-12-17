@@ -4,9 +4,13 @@ All notable changes to Phoenix Live will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — Branch `codex/windows-studio`
+## [0.5.0] — 2026-12-17
 
 ### Added
+- Capture windowed games with WGC or opt in to experimental fullscreen DXGI monitor capture. Notifications and overlays can appear.
+- Save buffered MP4 replays during recording.
+- Capture one application’s audio on supported Windows systems and adjust the microphone gate, expander and three-band EQ.
+- Use muted WebView2 overlays, D3D11 composition, filters, transitions and hardware-dependent HEVC recording on Windows.
 - Project audit documentation: `docs/ARCHITECTURE.md`, `docs/FEATURE_MATRIX.md`, `docs/ROADMAP.md`, `docs/TESTING.md`, `docs/KNOWN_ISSUES.md`, `docs/DEVELOPMENT_STATUS.md`, and `docs/development-progress.json`.
 - Experimental Direct3D 11 BGRA → NV12 conversion and direct DXGI surface submission to hardware H.264 Media Foundation encoders (`PHOENIX_LIVE_D3D11=1`).
 - Experimental Windows Graphics Capture (WGC) for window sources with PrintWindow fallback (`PHOENIX_LIVE_WGC=1`).
