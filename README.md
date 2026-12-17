@@ -65,7 +65,8 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 | Preview feature | How to try it |
 | --- | --- |
-| Windowed games | Select the game window and choose whether to capture its cursor. Exclusive fullscreen remains unverified. |
+| Windowed games | Select the game window and choose whether to capture its cursor. |
+| Fullscreen games | Choose **Fullscreen game (monitor)** and return to the game. This captures the focused game’s monitor, including visible overlays. [Test and limits](docs/WINDOWS-STUDIO.md#fullscreen-games) |
 | Browser overlays | Add a trusted URL or HTML file and custom CSS. WebView2 renders the overlay with audio muted. |
 | Application audio | Choose one process under **Settings → Audio → Application**. Adjust the microphone gate, expander and EQ independently. |
 | Instant replay | Press **Ctrl+Shift+B** to buffer and **Ctrl+Shift+P** to save an MP4 while the app has focus. |

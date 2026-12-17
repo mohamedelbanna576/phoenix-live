@@ -33,7 +33,7 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | Display capture (DXGI Desktop Duplication / SCK) | Implemented and verified | Implemented and verified | Windows reads back to CPU staging texture and clones full desktop buffer when cursor enabled. |
 | Display capture (Windows Graphics Capture) | Missing | N/A | Planned alongside DXGI DD with auto-selection. |
 | Window capture (WGC / PrintWindow) | Partially implemented | Implemented and verified | WGC is enabled by default with PrintWindow fallback at startup. Real game compatibility needs testing. |
-| Game capture source | Experimental | Missing | Windowed WGC with cursor selection, unique executable and title matching, and restart recovery. Tested with a synthetic application. |
+| Game capture source | Experimental | Missing | Windowed WGC plus opt-in foreground DXGI monitor duplication. Verified D3D11 fullscreen, minimize, restore, exit and MP4 decode with a test executable. Commercial games, HDR and protected content remain unverified. |
 | Camera / video capture devices | Partially implemented | Implemented and verified | Media Foundation RGB32 reader works; resolution/FPS/format/properties/mirroring controls missing. |
 | Local video playback (MP4, MOV, AVI, MKV) | Partially implemented | Implemented and verified | MP4/AVI stream-selection fixed; UI picker restricts extensions to MP4/MOV/M4V; lacks DXVA hw decode, seek/pause/speed/playlists. |
 | Image sources (PNG, JPG, GIF, WebP, BMP) | Implemented and verified | Implemented and verified | Animated GIF/WebP playback & image slideshow missing. |
@@ -78,7 +78,7 @@ Last audited: 2026-12-16 · Branch `codex/windows-studio` · Baseline commit `5a
 | Dual canvas (16:9 + 9:16 vertical) | Implemented and verified | Implemented and verified | Independent source layouts & outputs. |
 | Interactive preview editing (move, resize, crop, snap, undo/redo) | Implemented and verified | Implemented and verified | Multi-select, Studio Mode (Preview/Program), Multiview, Projectors planned. |
 | Stats & GPU diagnostics panel | Partially implemented | Implemented and verified | Normalized CPU and PDH/DXGI telemetry are available. Detailed lag metrics remain open. |
-| Localization (Spanish, English, Arabic RTL) | Partially implemented (ES/EN) | Partially implemented (ES/EN) | Arabic localization & RTL support planned. |
+| Languages | English and Spanish | English and Spanish | Current scope. |
 | OBS Studio profile & scene importer (`--import-obs`) | Implemented and verified | Implemented and verified | Needs expanded Windows capture/filter mapping. |
 | Windows packaging (ZIP + SHA-256 / Installer) | Partially implemented (ZIP only) | Implemented and verified (`.app` ZIP) | Windows installer (MSI/NSIS/Inno) planned in Phase 20. |
 | GitHub Actions CI (Windows x64 + macOS arm64) | Implemented and verified | Implemented and verified | Run `49831245060` passed on `5a8dadf`; needs automated `cargo test` & lint steps in CI. |

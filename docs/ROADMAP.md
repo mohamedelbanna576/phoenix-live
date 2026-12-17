@@ -17,7 +17,7 @@
 ## Phase 2 — Professional Capture System
 - Display capture: DXGI DD + WGC backend selection, multi-monitor mixed-DPI/HDR support, cursor toggle, disconnect & resolution-change recovery.
 - Window capture: WGC default with PrintWindow fallback, client-area capture, cursor toggle, executable/window identity matching, safe restart recovery.
-- Game capture source using supported Windows Graphics Capture / DXGI paths.
+- Validate the existing windowed WGC and fullscreen DXGI sources with real D3D11, D3D12 and Vulkan titles across adapters and display modes.
 - Camera capture: resolution/FPS/format (NV12/YUY2/MJPEG) selection, mirror/rotate, hotplug reconnection.
 - Additional sources: gradients, animated images, image slideshows, text-from-file, nested scenes.
 
@@ -53,7 +53,7 @@
 ## Phase 11 & 12 — UI/UX Polish & Professional Stats Window
 - Task-Manager-comparable normalized CPU % as primary default (with optional 1-core diagnostic).
 - Real Windows GPU utilization (3D / Video Encode / Video Decode), VRAM, render time, frame-time percentiles, render/encode/network lag, active backend telemetry.
-- Arabic localization with RTL layout support, themes, workspace layouts, auto-configuration wizard.
+- Themes, workspace layouts and auto-configuration wizard.
 
 ## Phase 13–20 — Automation, Profiles, Stability, Full OBS Benchmark & Installer
 - Local authenticated WebSocket remote control API, global hotkeys, automatic scene switcher.

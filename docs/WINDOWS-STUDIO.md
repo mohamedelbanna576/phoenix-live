@@ -14,8 +14,26 @@ Set either value to `"0"` and restart to disable that path. Remove the overrides
 | --- | --- | --- |
 | D3D11 | Select hardware H.264. Check the log for `D3D11 BGRA to NV12 conversion active`. | SDR BT.709. CPU-backed BGRA sources still require uploads. The encoder receives a DXGI NV12 surface directly. |
 | Layers | Open source properties to adjust rotation, flips, color, sharpening and chroma, color or luma keying. | These filters require D3D11. The software fallback supports simpler layers and directional transitions. CPU readers can still request the flattened frame. |
-| Window source | Select a window in the existing picker. Try a windowed application. | Windows Graphics Capture reads back pixels. The existing PrintWindow path handles startup failures. Exclusive fullscreen games remain unverified. |
+| Window source | Select a window in the existing picker. Try a windowed application. | Windows Graphics Capture reads back pixels. The existing PrintWindow path handles startup failures. Use the separate monitor source for fullscreen games. |
 | Video source | Add an MP4 with AAC and H.264 or an AVI with PCM and MJPEG. | The reader checks track types and selects the first video and audio tracks. Codec availability depends on Windows. |
+
+## Fullscreen games
+
+Choose **Sources → Fullscreen game (monitor)**. Start the game first. The picker includes minimized windows and requires a unique executable path and window title. Existing game sources keep Windows Graphics Capture. The fullscreen option uses DXGI Desktop Duplication directly, with no injection or GDI fallback. Visible notifications and overlays can appear in the recording.
+
+Phoenix checks window ownership, foreground status and client bounds before and after acquisition. It discards the session and clears the layer on detected focus loss. It retries after duplication access loss and reopens on a new output or size. This is a sampled monitor capture. Focus checks cannot guarantee that no unrelated pixels appear during rapid transitions. A borderless window covering the same monitor also qualifies.
+
+### Hardware regression
+
+Run this from an x64 Visual Studio Developer PowerShell with FFmpeg installed. The test briefly takes over the primary display. Keep the desktop free until the fixture exits. If Windows blocks automatic focus, select the fixture window when prompted. DXGI error 0x887A0022 on the fullscreen request means the test could not enter the required mode. A windowed fallback cannot pass this check.
+
+```powershell
+.\scripts\test-fullscreen.ps1
+```
+
+On 17 December 2026, the D3D11 fixture requested fullscreen twice at 1920 × 1080 and checked DXGI fullscreen state throughout presentation. It minimized between passes and exited after the second. Phoenix recorded a 1280 × 720 MP4 at 30 fps. In one run FFmpeg decoded 78 red, 48 blank and 79 green center samples in order. The test also checked source clearing and minimized-window discovery. This verifies the DXGI fullscreen API path on the test laptop. Windows fullscreen optimizations may affect presentation. Physical scanout exclusivity, commercial anti-cheat titles, protected surfaces, HDR, mixed-DPI monitors and other graphics APIs still need independent testing.
+
+A later repeat could not obtain foreground focus and returned 0x887A0022 before the first fullscreen frame. The local RTMP trial also stopped at that step. Treat this as experimental and confirm a recording on the intended game before going live.
 
 ## Reproduce the checks
 
@@ -29,6 +47,8 @@ $env:PHOENIX_TEST_RED = (Resolve-Path target/red-mjpeg.avi).Path
 $env:PHOENIX_TEST_MEDIA = (Resolve-Path .\target\match\clip.mp4).Path
 cargo test -p phoenix-live-platform --locked -- --include-ignored --test-threads=1
 $env:PHOENIX_LIVE_MP4_OUT = Join-Path (Get-Location) "target/studio-codec-change.mp4"
+# Build the fullscreen fixture with the script above first.
+$env:PHOENIX_TEST_FULLSCREEN = (Resolve-Path target/fullscreen-fixture.exe).Path
 cargo test --workspace --locked -- --include-ignored --skip network_tests --test-threads=1
 ffprobe -v error -show_entries stream=nb_frames,duration $env:PHOENIX_LIVE_MP4_OUT
 ffmpeg -v error -xerror -i $env:PHOENIX_LIVE_MP4_OUT -f null -
