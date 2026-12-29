@@ -8,7 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mohamedelbanna576/phoenix-live/releases/latest"><strong>Download Phoenix Live</strong></a>
+  <a href="https://mohamedelbanna576.github.io/phoenix-live/"><strong>Website</strong></a>
+  &nbsp; · &nbsp; <a href="https://github.com/mohamedelbanna576/phoenix-live/releases/latest"><strong>Download Phoenix Live</strong></a>
   &nbsp; · &nbsp; <a href="docs/GUIDE.md">User guide</a>
   &nbsp; · &nbsp; <a href="docs/DEVELOPMENT.md">Developer guide</a>
   &nbsp; · &nbsp; <a href="https://github.com/mohamedelbanna576/phoenix-live/issues/new/choose">Report a bug</a>

@@ -1,7 +1,6 @@
 // Idioma (inglés o español), cabecera, enlace de descarga a la última versión
 // publicada y animaciones al hacer scroll.
 
-const REPO = "mohamedelbanna576/phoenix-live";
 const root = document.documentElement;
 
 const ES = {
@@ -16,9 +15,8 @@ const ES = {
   lead: "Una app nativa para Windows y macOS para emitir en YouTube, Twitch, Kick, TikTok, Instagram, X y Facebook al mismo tiempo. Rápida, ligera y en Rust.",
   download: "Descargar Phoenix Live",
   source: "Ver el código",
-  version: "Versión",
   requires: "Windows 10/11 (x64) y macOS 14+ (Apple Silicon)",
-  free: "Requiere acceso en GitHub",
+  free: "Las descargas y el código requieren acceso al repositorio",
   shotAlt: "Phoenix Live con un lienzo horizontal y otro vertical, emitiendo a YouTube, Twitch, Kick y TikTok",
   featuresTitle: "Qué hace",
   f1t: "Multistream",
@@ -34,14 +32,14 @@ const ES = {
   f6t: "Grabaciones a prueba de cortes",
   f6: "Elige «Igual que la emisión» para grabar en MP4 sin codificar dos veces. El archivo se abre aunque se apague el equipo.",
   perfTitle: "Emisión en Windows",
-  perfLead: "OBS usó menos tiempo de CPU. Phoenix Live usó menos memoria. Ambos emitieron el mismo vídeo en movimiento con audio y logo a 1080p30 a un servidor RTMP local.",
+  perfLead: "Phoenix Live usó menos memoria y algo menos de CPU en esta prueba. Ambos emitieron el mismo vídeo en movimiento con audio y logo a 1080p30 a un servidor RTMP local.",
   benchLink: "Cómo medimos el rendimiento ↗",
   memory: "Memoria (RSS)",
   privateMem: "RAM privada",
   gpu: "Tiempo de GPU",
   cpu: "Tiempo de CPU¹",
   cpuCore: "CPU (1 núcleo)",
-  method: "¹ Porcentaje del tiempo total de CPU en 20 procesadores lógicos. Mediana de tres pruebas de 60 segundos por aplicación tras 10 segundos de calentamiento. Windows 11 · i7-13700H · RTX 4060 Laptop · NVENC H.264 a 6000 kbps CBR.",
+  method: "¹ Porcentaje del tiempo total de CPU en 20 procesadores lógicos. Mediana de tres pruebas de 60 segundos por aplicación tras 10 segundos de calentamiento. Windows 11 · i7-13700H · RTX 4060 Laptop · NVIDIA H.264 a 6000 kbps CBR. Los ajustes de los codificadores fueron distintos.",
   license: "Software libre bajo la GPL-3.0.",
   projectBy: "hecho para creadores",
   sourceCode: "Código fuente",
@@ -100,33 +98,6 @@ const header = document.querySelector("[data-top]");
 const updateHeader = () => header.classList.toggle("scrolled", scrollY > 8);
 addEventListener("scroll", updateHeader, { passive: true });
 updateHeader();
-
-// Sin un paquete compatible, conservar el enlace a la lista de versiones.
-function downloadAsset(assets) {
-  const ua = navigator.userAgent;
-  if (/Android|Mobile|iPhone|iPad|iPod/i.test(ua)) return;
-  if (/Windows NT/i.test(ua)) {
-    return assets.find((a) => a.name.endsWith("-windows-x64.zip"))
-      ?? assets.find((a) => a.name === "PhoenixLive.exe");
-  }
-  if (/Macintosh/i.test(ua) && navigator.maxTouchPoints <= 1) {
-    return assets.find((a) => a.name.endsWith("-macos-arm64.zip"));
-  }
-}
-
-fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } })
-  .then((res) => (res.ok ? res.json() : null))
-  .then((release) => {
-    if (!release?.tag_name || !Array.isArray(release.assets)) return;
-    const asset = downloadAsset(release.assets);
-    if (asset?.browser_download_url) {
-      for (const a of document.querySelectorAll("[data-download]")) a.href = asset.browser_download_url;
-    }
-    const version = document.querySelector("[data-version]");
-    version.textContent = release.tag_name.replace(/^v/, "");
-    version.parentElement.hidden = false;
-  })
-  .catch(() => {});
 
 // Animaciones al hacer scroll: cada bloque entra una sola vez.
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
