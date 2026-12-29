@@ -396,6 +396,7 @@ h1 {
 }
 
 .cta {
+  scroll-margin-top: calc(var(--top) + 24px);
   display: flex;
   flex-wrap: wrap;
   justify-content: center;

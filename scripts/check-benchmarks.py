@@ -99,6 +99,18 @@ def check_idle_cpu():
         row = live[app]
         if row["verified_game_samples"] != 150 or row["freezes_500ms"] or row["video_frames"] < 1770:
             raise ValueError(f"Incomplete stream for {app}")
+    for label, field, unit in (
+        ("raceCpu", "cpu_time_pct", "%"),
+        ("racePriv", "mem_priv_mb", " MiB"),
+        ("raceGpu", "gpu_ms_s", " ms/s"),
+        ("raceFrames", "video_frames", ""),
+        ("raceFPS", "present_fps", ""),
+        ("raceLow", "one_percent_low", ""),
+    ):
+        cells = "".join(f"<td>{live[app][field]}{unit}</td>" for app in ("after", "obs"))
+        row = page.split(f'data-i18n="{label}"', 1)[-1].split("</tr>", 1)[0]
+        if cells not in row:
+            raise ValueError(f"Website differs from fullscreen measurements for {label}")
     print("Verified minimized playback and live samples")
 
 
