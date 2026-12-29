@@ -76,21 +76,22 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ## Performance on Windows
 
-[Phoenix Live c883251](https://github.com/mohamedelbanna576/phoenix-live/commit/c88325158cae395571385e136746a7c3d37249a5) and OBS Studio 33.0.3 streamed the same moving video and logo to a local RTMP receiver at 1080p30. Both delivered 1,800 video frames per minute in all measured runs. These are medians from three one-minute runs per app on one laptop.
+[Phoenix Live development build aa14c87](https://github.com/mohamedelbanna576/phoenix-live/commit/aa14c870e2a63fc40fdf54232dc776de0c12e4e9) and OBS Studio 33.0.3 streamed the same video, logo and stereo audio at 1080p60. Each delivered 3,600 frames in each measured minute. These are medians from three runs per app with full previews and hardware decoding enabled.
 
 | Metric | Phoenix Live development | OBS Studio 33.0.3 |
 | --- | ---: | ---: |
-| CPU across 20 logical processors | 1.05% | 1.17% |
-| CPU relative to one logical processor | 21.0% | 23.4% |
-| Resident memory | 172.2 MiB | 367.6 MiB |
-| Private memory | 298.1 MiB | 417.6 MiB |
-| GPU engine time | 291.0 ms/s | 372.3 ms/s |
-| Sampled SSIM | 0.99036 | 0.98870 |
-| Sampled PSNR | 39.70 dB | 39.52 dB |
+| CPU across 20 logical processors | 1.69% | 1.58% |
+| CPU relative to one logical processor | 33.8% | 31.6% |
+| Resident memory | 182.9 MiB | 524.7 MiB |
+| Private memory | 302.0 MiB | 724.1 MiB |
+| GPU engine time | 386.4 ms/s | 635.5 ms/s |
+| Threads | 70.4 | 53.7 |
+| Sampled SSIM | 0.98573 | 0.98532 |
+| Sampled PSNR | 38.03 dB | 38.11 dB |
 
-Phoenix used 0.12 percentage points less total CPU and about 53% less resident memory at the median. Encoder presets differ. Picture scores cover 18 matched crops per app. Games, web overlays, replay and extra audio inputs were off.
+OBS used 0.11 percentage points less CPU. Phoenix used less memory and GPU engine time on this laptop. File decoding and encoder presets affect these results. Exclusive fullscreen gaming performance remains unmeasured in this comparison.
 
-[Method and individual runs](docs/PERFORMANCE.md) · [Measurement data](docs/benchmark-windows-c883251.json) · [Historical v0.4.1 data](docs/benchmark-windows.json)
+[Method and two-hour stability test](docs/PERFORMANCE.md) · [Raw measurements](docs/benchmark-windows-aa14c87.json) · [Two-hour log summary](docs/soak-aa14c87.json)
 
 ## Build from source
 

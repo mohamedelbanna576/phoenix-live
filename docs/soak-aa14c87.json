@@ -1,0 +1,62 @@
+{
+  "sample_seconds": 7200,
+  "warmup_seconds": 10,
+  "fps": 60,
+  "eco_preview": true,
+  "sha256": "a3191fc79654df787caca959c1740f888424147bd220b7030f0809a4df96a546",
+  "resources": {
+    "cpu_one_core_pct": 41.0,
+    "cpu_time_pct": 2.05,
+    "mem_rss_mb": 102.2,
+    "mem_priv_mb": 342.3,
+    "gpu_ms_s": 225.2,
+    "threads": 65.7,
+    "frames": "432697"
+  },
+  "output": {
+    "packets": {
+      "video": 431893,
+      "audio": 337500
+    },
+    "max_gap_ms": {
+      "video": 217,
+      "audio": 22
+    },
+    "kbps": {
+      "video": 5985.82,
+      "audio": 160.0
+    }
+  },
+  "windows": {
+    "10": {
+      "video_kbps": 5994.7,
+      "video_frames": 480,
+      "max_gap_ms": 17,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    "3610": {
+      "video_kbps": 5991.9,
+      "video_frames": 480,
+      "max_gap_ms": 17,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.1,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    },
+    "7200": {
+      "video_kbps": 5986.9,
+      "video_frames": 480,
+      "max_gap_ms": 17,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 159.9,
+      "silences_500ms": 0,
+      "audio_mean_db": -24.1,
+      "freezes_500ms": 0
+    }
+  }
+}

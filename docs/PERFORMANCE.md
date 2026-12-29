@@ -1,6 +1,51 @@
 # Phoenix Live vs OBS Studio on Windows
 
-## Latest development build · 16 December 2026
+## 1080p60 · 29 December 2026
+
+[Phoenix Live development build aa14c87](https://github.com/mohamedelbanna576/phoenix-live/commit/aa14c870e2a63fc40fdf54232dc776de0c12e4e9) and OBS Studio 33.0.3 streamed the same video, logo and stereo audio at 1080p60. Each delivered 3,600 frames in each measured minute. These are medians from three runs per app with full previews and hardware decoding enabled.
+
+| Metric | Phoenix Live development | OBS Studio 33.0.3 |
+| --- | ---: | ---: |
+| CPU across 20 logical processors | 1.69% | 1.58% |
+| CPU relative to one logical processor | 33.8% | 31.6% |
+| Resident memory | 182.9 MiB | 524.7 MiB |
+| Private memory | 302.0 MiB | 724.1 MiB |
+| GPU engine time | 386.4 ms/s | 635.5 ms/s |
+| Threads | 70.4 | 53.7 |
+| Sampled SSIM | 0.98573 | 0.98532 |
+| Sampled PSNR | 38.03 dB | 38.11 dB |
+
+OBS used 0.11 percentage points less CPU. Phoenix used less memory and GPU engine time on this laptop. File decoding and encoder presets affect these results. Exclusive fullscreen gaming performance remains unmeasured in this comparison.
+
+Windows 11, Core i7-13700H, 20 logical processors, RTX 4060 Laptop GPU. The 90-second source used MJPEG/PCM and a 96 px logo. Both apps sent local RTMP, NVIDIA H.264 High, CBR 6,000 kbps, 120-frame GOP, zero B-frames and 160 kbps stereo AAC at 48 kHz. Phoenix used Media Foundation and D3D11. OBS used NVENC P5, quarter-resolution multipass and no lookahead. System audio and microphone capture were disabled. GPU engine time can include concurrent work and does not represent GPU utilization.
+
+Each run started with 10 seconds of warm-up. Per-process-tree samples covered the next 60 seconds. OBS memory varied with media decoding settings. The numbers below apply to the hardware decoding configuration only.
+
+| Run | App | Total CPU | Private MiB | GPU ms/s | Video frames |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | phoenix | 1.69% | 296.4 | 379.9 | 3600 |
+| 2 | obs | 1.62% | 724.1 | 623.6 | 3600 |
+| 3 | obs | 1.32% | 730.1 | 635.5 | 3600 |
+| 4 | phoenix | 2.00% | 302.0 | 386.4 | 3600 |
+| 5 | phoenix | 1.57% | 304.2 | 468.5 | 3600 |
+| 6 | obs | 1.58% | 722.5 | 639.9 | 3600 |
+
+[All six runs and quality samples](benchmark-windows-aa14c87.json) include six time-matched crops per run below the logo. The maximum packet gap was 17 ms. No consecutive pair of 96 × 46 luma thumbnails had a mean absolute difference below 0.25. This check is specific to the moving test pattern. An earlier build repeated images despite a full packet count, which prompted the playback timing change.
+
+### Two hours with Eco Preview
+
+The [separate Phoenix-only test](soak-aa14c87.json) looped a 90-second file with the preview capped at 30 fps. Over 7,200 seconds it delivered 431,893 of 432,000 expected video packets (99.975%). The longest video gap was 217 ms. Three eight-second samples near the start, middle and end each decoded 480 frames with no detected freeze or silence lasting at least 500 ms. These spot checks do not establish uninterrupted motion across the whole session.
+
+### Reproduce on Windows
+
+Use the scripts from [the performance branch](https://github.com/mohamedelbanna576/phoenix-live/tree/perf/windows-1080p60/scripts) with a release build. Close OBS first. The interactive fullscreen race is a separate test and was deferred.
+
+```powershell
+python scripts/benchmark-windows.py --fps 60 --obs-hw-decode --quality --output results.json
+python scripts/soak-windows.py --duration 7200 --output soak.json
+```
+
+## Earlier 1080p30 build · 16 December 2026
 
 [Phoenix c883251](https://github.com/mohamedelbanna576/phoenix-live/commit/c88325158cae395571385e136746a7c3d37249a5) ran against OBS Studio 33.0.3 on an i7-13700H and RTX 4060 Laptop GPU. Both used preview, the same MJPEG/PCM test pattern and 96 px logo, local RTMP, 1080p30 H.264 High, 6,000 kbps CBR, two-second keyframes, zero B-frames and 160 kbps stereo AAC at 48 kHz. Phoenix used D3D11 and NVIDIA Media Foundation. OBS used NVENC P5 with quarter-resolution multipass and lookahead off. An exact preset match is unavailable. Replay, application capture and extra inputs stayed off.
 
