@@ -2,7 +2,7 @@ r"""
 Reproducible Windows head-to-head benchmark: Phoenix Live vs OBS Studio.
 
 Streams the exact same scene (1080p moving test video + stereo tone +
-96 px PNG logo overlay) at 1920x1080 30 fps, H.264 hardware encoder,
+96 px PNG logo overlay) at 1920x1080 30 or 60 fps, H.264 hardware encoder,
 6000 kbps CBR, AAC 160 kbps 48 kHz stereo to a local FFmpeg RTMP server.
 
 Requirements:
@@ -12,6 +12,7 @@ Requirements:
   - OBS Studio installed on Windows
 
 Usage:
+  python scripts/benchmark-windows.py --fps 60 --race --warmup 12 --duration 30 --output race.json
   python scripts/benchmark-windows.py --warmup 10 --duration 60 --output results.json
 """
 import argparse
@@ -311,14 +312,117 @@ def collect_metrics(root_pid: int, duration: int, sink: LocalRtmpSink) -> dict:
         gpu_mon.close()
 
 
-def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
+def accept_test_preflight(pid, owner):
+    # Only the isolated Phoenix test process with its single loopback destination.
+    user32 = ctypes.windll.user32
+    accepted = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def visit(hwnd, _):
+        process = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process))
+        if process.value != pid or user32.GetWindow(hwnd, 4) != owner:  # GW_OWNER
+            return True
+        title = ctypes.create_unicode_buffer(128)
+        user32.GetWindowTextW(hwnd, title, len(title))
+        if title.value != "Warning":
+            return True
+        # GPUI uses a Windows TaskDialog with -1 as the first custom button ID.
+        accepted.append(bool(user32.PostMessageW(hwnd, 0x0400 + 102, -1, 0)))
+        return False
+
+    user32.EnumWindows(visit, 0)
+    return any(accepted)
+
+
+def collect_race(fixture, workdir, warmup, duration, proc=None, sink=None):
+    """Score uncapped application Present intervals, never a windowed fallback."""
+    times = workdir / "present-ms.txt"
+    with times.open("w") as out:
+        game = subprocess.Popen([str(fixture), "--race", str(warmup + duration + 2)], stdout=out)
+        try:
+            launched = time.perf_counter()
+            while time.perf_counter() < launched + 4 and game.poll() is None:
+                time.sleep(0.25)
+                window = find_window_for_pid(game.pid)
+                if not window:
+                    continue
+                if ctypes.windll.user32.GetForegroundWindow() == window:
+                    break
+                # Target only the interactive fixture we just launched.
+                user = ctypes.windll.user32
+                user.SetForegroundWindow(window)
+            while time.perf_counter() < launched + 10 and game.poll() is None:
+                if times.stat().st_size:
+                    break
+                time.sleep(0.01)
+            if game.poll() is None and not times.stat().st_size:
+                raise RuntimeError("DXGI renderer did not become ready")
+            if game.poll() is None:
+                time.sleep(warmup)
+            if game.poll() is not None:
+                raise RuntimeError(f"DXGI fixture exited during warmup ({game.returncode})")
+            if proc:
+                result = collect_metrics(proc.pid, duration, sink)
+                end = int(sink.latest_stats["frame"])
+                result["end_frame"] = end
+            else:
+                time.sleep(duration)
+                result = {}
+            if game.wait(timeout=12):
+                raise RuntimeError(f"Exclusive presentation interrupted ({game.returncode})")
+        finally:
+            if game.poll() is None:
+                game.kill()
+                game.wait()
+    elapsed = 0
+    samples = []
+    ready, *lines = times.read_text().splitlines()
+    if ready != "READY":
+        raise RuntimeError("Rebuild the fullscreen fixture")
+    for line in lines:
+        elapsed += float(line)
+        if warmup * 1000 <= elapsed < (warmup + duration) * 1000:
+            samples.append(float(line))
+    slow = sorted(samples, reverse=True)[:max(1, len(samples) // 100)]
+    result["present_fps"] = round(1000 / statistics.mean(samples), 2)
+    result["one_percent_low"] = round(1000 / statistics.mean(slow), 2)
+    return result
+
+
+def verify_race(path, end, duration):
+    # Align to received video rather than assuming a fixed app startup delay.
+    pts = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+        "packet=pts_time", "-of", "json", str(path)
+    ]))["packets"]
+    start = round(float(pts[end - 1]["pts_time"]) - duration, 3)
+    metrics = verify_output(path, start, duration, silent=True)
+    # Verify both moving content and the cyan car. Black/empty game capture can
+    # still produce a full frame count, and rate control can pad it to 6 Mb/s.
+    rgb = subprocess.check_output([
+        str(FFMPEG), "-v", "error", "-xerror", "-ss", str(start), "-i", str(path),
+        "-t", str(duration), "-vf", "fps=5,scale=96:54", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+    ])
+    size = 96 * 54 * 3
+    hits = 0
+    for i in range(0, len(rgb), size):
+        region = rgb[i + 42*96*3:i + 52*96*3]
+        hits += any(r < 90 and g > 165 and b > 145 for r,g,b in zip(region[::3],region[1::3],region[2::3]))
+    metrics["verified_game_samples"] = hits
+    if hits != duration * 5 or metrics["freezes_500ms"] or metrics["video_frames"] < duration * 59:
+        raise RuntimeError(f"Incomplete race capture in {path}: {metrics}")
+    return metrics
+
+
+def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int, fps: int = 30, fixture: Path | None = None, eco_preview: bool = False) -> dict:
     print("\n=== Phoenix Live ===", flush=True)
     pdir = workdir / "phoenix_cfg"
     pdir.mkdir(parents=True, exist_ok=True)
     clip = workdir.parent / "clip.avi"
 
     cfg = {
-        "video": {"width": 1920, "height": 1080, "fps": 30, "eco_preview": False},
+        "video": {"width": 1920, "height": 1080, "fps": fps, "eco_preview": eco_preview},
         "vertical": {"enabled": False, "width": 1080, "height": 1920, "bitrate_kbps": 6000},
         "output": {
             "encoder": "H264Hardware",
@@ -350,6 +454,11 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
         "check_updates": False,
         "last_version": "0.5.0",
     }
+    if fixture:
+        sources = cfg["scenes"][0]["sources"]
+        del sources[1:]
+        sources[0]["kind"] = {"Game": {"executable": str(fixture), "title": "Phoenix DXGI fixture",
+                                       "show_cursor": False, "fullscreen": True}}
     (pdir / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
     sink = LocalRtmpSink(RTMP_FULL, workdir / "received.flv")
@@ -373,10 +482,17 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int) ->
             raise RuntimeError("Phoenix Live window did not appear")
         time.sleep(3.0)
         trigger_start_stream_button(hwnd)
+        if fixture and not sink.wait_connected(timeout=1):
+            # The test game starts after the isolated loopback stream.
+            accept_test_preflight(proc.pid, hwnd)
         if not sink.wait_connected(timeout=8.0):
             trigger_start_stream_button(hwnd)
         if not sink.wait_connected(timeout=15.0):
             raise RuntimeError("Phoenix Live did not connect to local RTMP server")
+        if fixture:
+            ctypes.windll.user32.ShowWindow(hwnd, 6)
+            time.sleep(0.8)
+            return collect_race(fixture, workdir, warmup, duration, proc, sink)
         time.sleep(warmup)
         return collect_metrics(proc.pid, duration, sink)
     finally:
@@ -397,7 +513,7 @@ def require_obs_closed():
         raise RuntimeError("Close OBS before benchmarking so its settings can be restored safely.")
 
 
-def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
+def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int, fps: int = 30, fixture: Path | None = None, hw_decode: bool = False) -> dict:
     print("\n=== OBS Studio ===", flush=True)
     require_obs_closed()
     prof_name = "PhoenixBench"
@@ -414,7 +530,7 @@ def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
     (prof_dir / "basic.ini").write_text(
         f"[General]\nName={prof_name}\n\n[Output]\nMode=Advanced\n\n[Stream1]\nIgnoreRecommended=true\n\n"
         "[AdvOut]\nApplyServiceSettings=false\nTrackIndex=1\nEncoder=obs_nvenc_h264_tex\nAudioEncoder=ffmpeg_aac\nTrack1Bitrate=160\n\n"
-        "[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1920\nOutputCY=1080\nFPSType=0\nFPSCommon=30\nFPSInt=30\nFPSNum=30\nFPSDen=1\n\n"
+        f"[Video]\nBaseCX=1920\nBaseCY=1080\nOutputCX=1920\nOutputCY=1080\nFPSType=0\nFPSCommon={fps}\nFPSInt={fps}\nFPSNum={fps}\nFPSDen=1\n\n"
         "[Audio]\nSampleRate=48000\nChannelSetup=Stereo\n",
         encoding="utf-8",
     )
@@ -432,7 +548,7 @@ def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
         "scene_order": [{"name": "Benchmark"}],
         "name": prof_name,
         "sources": [
-            {"name": "Motion", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {"is_local_file": True, "local_file": (workdir.parent / "clip.avi").as_posix(), "looping": True, "hw_decode": False}, "enabled": True, "mixers": 1},
+            {"name": "Motion", "id": "ffmpeg_source", "versioned_id": "ffmpeg_source", "settings": {"is_local_file": True, "local_file": (workdir.parent / "clip.avi").as_posix(), "looping": True, "hw_decode": hw_decode}, "enabled": True, "mixers": 1},
             {"name": "Logo Overlay", "id": "image_source", "versioned_id": "image_source", "settings": {"file": str(OVERLAY_IMG).replace("\\", "/")}, "enabled": True, "mixers": 0},
             {
                 "name": "Benchmark",
@@ -450,6 +566,14 @@ def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
             },
         ],
     }
+    if fixture:
+        sources = scene_json["sources"]
+        del sources[1]
+        del sources[-1]["settings"]["items"][1:]
+        sources[0].update(id="game_capture", versioned_id="game_capture",
+                          settings={"capture_mode": "window", "cursor": False,
+                                    "window": f"Phoenix DXGI fixture:Static:{fixture.name}",
+                                    "priority": 2})
     scene_file.write_text(json.dumps(scene_json, indent=2), encoding="utf-8")
 
     sink = LocalRtmpSink(RTMP_FULL, workdir / "received.flv")
@@ -472,6 +596,10 @@ def run_obs(obs_exe: Path, workdir: Path, warmup: int, duration: int) -> dict:
             time.sleep(0.25)
         if not sink.wait_connected(timeout=30.0):
             raise RuntimeError("OBS Studio did not connect to local RTMP server")
+        if fixture:
+            ctypes.windll.user32.ShowWindow(hwnd, 6)
+            time.sleep(0.8)
+            return collect_race(fixture, workdir, warmup, duration, proc, sink)
         time.sleep(warmup)
         return collect_metrics(proc.pid, duration, sink)
     finally:
@@ -500,7 +628,7 @@ def portable_obs(exe, root):
     (base / "portable_mode.txt").touch()
     return base / "bin" / "64bit" / "obs64.exe"
 
-def verify_output(file: Path, start: int, duration: int) -> dict:
+def verify_output(file: Path, start: float, duration: int, silent=False) -> dict:
     """Count packets in equal media-time windows, independent of receiver start delays."""
     probe = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries",
@@ -535,18 +663,18 @@ def verify_output(file: Path, start: int, duration: int) -> dict:
         "-af", "silencedetect=n=-50dB:d=0.5,volumedetect", "-f", "null", "-",
     ], stderr=subprocess.PIPE, text=True, check=True)
     level = re.search(r"mean_volume: ([-.0-9]+) dB", check.stderr)
-    if not level or float(level[1]) < -60:
+    if not level or (not silent and float(level[1]) < -60):
         raise RuntimeError(f"Missing test tone in {file}")
     result["silences_500ms"] = check.stderr.count("silence_start:")
     result["audio_mean_db"] = float(level[1])
     result["freezes_500ms"] = check.stderr.count("lavfi.freezedetect.freeze_start")
     return result
 
-def prepare_clip(root: Path, seconds: int):
+def prepare_clip(root: Path, seconds: int, fps: int = 30):
     # Use the same H.264 intermediate for every run, then decode to MJPEG/PCM.
     subprocess.run([
         str(FFMPEG), "-nostdin", "-v", "error",
-        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+        "-f", "lavfi", "-i", f"testsrc2=size=1920x1080:rate={fps}",
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
         "-t", str(seconds), "-c:v", "libx264", "-preset", "ultrafast",
         "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2",
@@ -565,7 +693,10 @@ def summarize(root: Path, warmup: int, duration: int) -> dict:
         number, app = path.parent.name.split("-")
         metrics = json.loads(path.read_text())
         metrics.pop("frames", None)  # FFmpeg progress also includes setup and warm-up.
-        metrics.update(verify_output(path.parent / "received.flv", warmup, duration))
+        if "end_frame" in metrics:
+            metrics.update(verify_race(path.parent / "received.flv", metrics.pop("end_frame"), duration))
+        else:
+            metrics.update(verify_output(path.parent / "received.flv", warmup, duration))
         runs.append({"run": int(number), "app": app, **metrics})
     summary = {}
     for app in ("phoenix", "obs"):
@@ -588,15 +719,22 @@ def digest(path: Path) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fps", choices=(30, 60), type=int, default=30)
     parser.add_argument("--warmup", type=int, default=10)
     parser.add_argument("--duration", type=int, default=60)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--phoenix-exe")
     parser.add_argument("--obs-exe")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--obs-hw-decode", action="store_true", help="Request OBS hardware file decoding if available")
+    parser.add_argument("--eco-preview", action="store_true", help="Cap the Phoenix preview only, report separately")
+    parser.add_argument("--race", action="store_true", help="Run the exclusive 1080p60 D3D11 fixture")
     parser.add_argument("--quality", action="store_true",
                         help="Compare six sampled frames per stream after the default 3 x 60s benchmark")
     args = parser.parse_args()
+    fixture = ROOT / "target" / "fullscreen-fixture.exe" if args.race else None
+    if fixture and (args.quality or args.obs_hw_decode or args.eco_preview or args.fps != 60 or args.warmup < 10 or not fixture.is_file()):
+        parser.error("--race requires --fps 60, built fixture, >=10s warmup and no file or preview switches")
     if args.quality and ((args.rounds, args.warmup, args.duration) != (3, 10, 60) or not args.output):
         parser.error("--quality requires --output and default rounds, warm-up and duration.")
     if args.warmup < 0 or min(args.duration, args.rounds) < 1:
@@ -607,7 +745,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="phoenix-bench-") as temp:
         root = Path(temp).resolve()
         obs = portable_obs(installed, root)
-        prepare_clip(root, args.warmup + args.duration + 20)
+        if fixture:
+            baseline = collect_race(fixture, root, args.warmup, args.duration)
+        else:
+            prepare_clip(root, args.warmup + args.duration + 20, args.fps)
         pair = [("phoenix", run_phoenix, phoenix), ("obs", run_obs, obs)]
         number = 0
         for index in range(args.rounds):
@@ -615,16 +756,24 @@ def main():
                 number += 1
                 work = root / f"{number}-{name}"
                 work.mkdir()
-                result = run(exe, work, args.warmup, args.duration)
+                options = {"hw_decode": args.obs_hw_decode} if name == "obs" else {"eco_preview": args.eco_preview}
+                result = run(exe, work, args.warmup, args.duration, args.fps, fixture, **options)
                 (work / "stats.json").write_text(json.dumps(result))
                 time.sleep(4)
         report = summarize(root, args.warmup, args.duration)
-        report["sha256"] = {file.name: digest(file) for file in (phoenix, obs, root / "clip.avi", OVERLAY_IMG)}
+        report.update(fps=args.fps, eco_preview=args.eco_preview, obs_hw_decode=args.obs_hw_decode)
+        if fixture:
+            report["no_capture"] = baseline
+        assets = [fixture] if fixture else [root / "clip.avi", OVERLAY_IMG]
+        report["sha256"] = {file.name: digest(file) for file in [phoenix, obs, *assets]}
         if args.quality:
-            # Preserve the performance results even if optional frame alignment fails.
-            args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             compare = runpy.run_path(str(ROOT / "scripts" / "compare-frames.py"))["compare"]
-            report["quality_samples"] = compare(root)
+            report["motion"] = {}
+            try:
+                report["quality_samples"] = compare(root, args.fps, report["motion"])
+            except Exception:
+                args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                raise
     print(json.dumps(report["median"], indent=2))
     if args.output:
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

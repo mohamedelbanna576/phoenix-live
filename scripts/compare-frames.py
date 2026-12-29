@@ -5,6 +5,7 @@ Requires the same FFmpeg and FFprobe as benchmark-windows.py. Prints JSON to std
 """
 import argparse
 import json
+import operator
 import re
 import subprocess
 from pathlib import Path
@@ -27,8 +28,8 @@ def frames(data):
     return [data[i:i + SIZE] for i in range(0, len(data), SIZE)]
 
 
-def fingerprints(path, reference):
-    select = "+".join(f"eq(n\\,{t * 30})" for t in TIMES)
+def fingerprints(path, reference, fps):
+    select = "+".join(f"eq(n\\,{t * fps})" for t in TIMES)
     prefix = f"select={select},{CONVERT}," if reference else ""
     return frames(ffmpeg("-i", str(path), "-an", "-vf", prefix + CROP + ",scale=96:46,format=yuv420p,extractplanes=y",
                          "-fps_mode", "passthrough", "-f", "rawvideo", "-"))
@@ -40,13 +41,13 @@ def nearest(template, candidates):
                for i, frame in candidates)
 
 
-def score(reference, output, indexes):
+def score(reference, output, indexes, fps):
     def branch(index, numbers, extra):
         select = "+".join(f"eq(n\\,{n})" for n in numbers)
-        return (f"[{index}:v]select={select},{extra}{CROP},settb=1/30,setpts=N,"
+        return (f"[{index}:v]select={select},{extra}{CROP},settb=1/{fps},setpts=N,"
                 f"split=2[s{index}][p{index}];")
 
-    graph = (branch(0, [t * 30 for t in TIMES], CONVERT + ",") + branch(1, indexes, "")
+    graph = (branch(0, [t * fps for t in TIMES], CONVERT + ",") + branch(1, indexes, "")
              + "[s0][s1]ssim=stats_file=-[ss];[p0][p1]psnr=stats_file=-[ps]")
     data = ffmpeg("-i", str(reference), "-i", str(output), "-filter_complex", graph,
                   "-map", "[ss]", "-map", "[ps]", "-f", "null", "-").decode()
@@ -57,14 +58,21 @@ def score(reference, output, indexes):
     return ssim, psnr
 
 
-def compare(root):
+def count_near_repeats(candidates):
+    # For this continuously moving synthetic pattern only. Compute mean absolute
+    # luma change on successive 96x46 thumbnails, excluding the static logo.
+    return sum(sum(map(abs, map(operator.sub, previous, current))) < SIZE * 0.25
+               for (_, previous), (_, current) in zip(candidates, candidates[1:]))
+
+
+def compare(root, fps=30, motion=None):
     clip = root / "clip.avi"
-    templates = fingerprints(clip, True)
+    templates = fingerprints(clip, True, fps)
     if len(templates) != len(TIMES):
         raise ValueError("Unexpected source duration")
     results = {}
     for path in sorted(root.glob("[1-6]-*/received.flv")):
-        pictures = fingerprints(path, False)
+        pictures = fingerprints(path, False, fps)
         pts = json.loads(subprocess.check_output([
             "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
             "packet=pts_time", "-of", "json", str(path)
@@ -72,6 +80,11 @@ def compare(root):
         if len(pts) != len(pictures):
             raise ValueError("Expected one H.264 frame per packet without B-frames")
         candidates = [(i, pic) for i, pic in enumerate(pictures) if 10 <= float(pts[i]["pts_time"]) < 70]
+        if motion is not None:
+            motion[path.parent.name] = {
+                "frames": len(candidates),
+                "near_repeats": count_near_repeats(candidates),
+            }
         matches = [nearest(template, candidates) for template in templates]
         indexes = [i for _, i in matches]
         if sorted(set(indexes)) != indexes:
@@ -79,7 +92,7 @@ def compare(root):
         offsets = [float(pts[i]["pts_time"]) - t for i, t in zip(indexes, TIMES)]
         if max(offsets) - min(offsets) > 0.1:
             raise ValueError(f"Check temporal alignment manually in {path}: {offsets}")
-        ssim, psnr = score(clip, path, indexes)
+        ssim, psnr = score(clip, path, indexes, fps)
         results[path.parent.name] = [
             dict(source_seconds=t, output_frame=i, output_seconds=float(pts[i]["pts_time"]),
                  thumbnail_mae=round(err, 4), ssim=s, psnr_db=p)
@@ -93,4 +106,6 @@ def compare(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    print(json.dumps(compare(parser.parse_args().root), indent=2))
+    parser.add_argument("--fps", type=int, choices=(30, 60), default=30)
+    args = parser.parse_args()
+    print(json.dumps(compare(args.root, args.fps), indent=2))
