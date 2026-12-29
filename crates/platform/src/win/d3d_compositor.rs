@@ -1345,7 +1345,7 @@ impl D3dCompositor {
         let stage = self.preview_stage.as_mut().context("missing preview stage")?;
         let (w, h) = (stage.width as usize, stage.height as usize);
         let row_bytes = w * 4;
-        let mut pixels = self.preview_bytes.take(row_bytes * h);
+        let mut pixels = self.preview_bytes.take_empty(row_bytes * h);
 
         let ctx = self.studio.context();
         let _guard = self.studio.lock_context();
@@ -1373,18 +1373,15 @@ impl D3dCompositor {
             let src = mapped.pData.cast::<u8>();
             if !src.is_null() && pitch >= row_bytes {
                 if pitch == row_bytes {
-                    std::ptr::copy_nonoverlapping(src, pixels.as_mut_ptr(), row_bytes * h);
+                    pixels.extend_from_slice(std::slice::from_raw_parts(src, row_bytes * h));
                 } else {
                     for y in 0..h {
-                        std::ptr::copy_nonoverlapping(
-                            src.add(y * pitch),
-                            pixels.as_mut_ptr().add(y * row_bytes),
-                            row_bytes,
-                        );
+                        pixels.extend_from_slice(std::slice::from_raw_parts(src.add(y * pitch), row_bytes));
                     }
                 }
             }
             ctx.Unmap(staging, 0);
+            ensure!(pixels.len() == row_bytes * h, "invalid preview staging layout");
         }
 
         PixelBuffer::new_bgra_pooled(w, h, pixels, true, Arc::clone(&self.preview_bytes))

@@ -334,6 +334,7 @@ struct DxgiDuplicator {
     width: u32,
     height: u32,
     has_frame: bool,
+    frame_held: bool,
 }
 
 enum DxgiOutcome {
@@ -343,7 +344,21 @@ enum DxgiOutcome {
     NotReady,
 }
 
+impl Drop for DxgiDuplicator {
+    fn drop(&mut self) {
+        let _ = self.release_frame();
+    }
+}
+
 impl DxgiDuplicator {
+    fn release_frame(&mut self) -> Result<(), ()> {
+        if std::mem::take(&mut self.frame_held) {
+            // SAFETY: Each successful acquire is paired with a single release.
+            unsafe { self.dupl.ReleaseFrame() }.map_err(|_| ())?;
+        }
+        Ok(())
+    }
+
     fn open(target_device: &str, prefer_gpu: bool) -> Option<Self> {
         // SAFETY: Enumerates DXGI adapters/outputs and creates a D3D11 device + OutputDuplication on the matching display.
         unsafe {
@@ -420,6 +435,7 @@ impl DxgiDuplicator {
                         width,
                         height,
                         has_frame: false,
+                        frame_held: false,
                     });
                 }
             }
@@ -434,8 +450,10 @@ impl DxgiDuplicator {
             let mut res: Option<IDXGIResource> = None;
             // First acquisition waits briefly (25ms) for an initial present; subsequent polls use 0ms timeout.
             let timeout_ms = if self.has_frame { 0 } else { 25 };
+            // Keep DXGI from copying intermediate desktop updates between GPU capture ticks.
+            self.release_frame()?;
             match self.dupl.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
-                Ok(()) => {}
+                Ok(()) => self.frame_held = true,
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     return Ok(if self.has_frame { DxgiOutcome::Unchanged } else { DxgiOutcome::NotReady });
                 }
@@ -521,7 +539,9 @@ impl DxgiDuplicator {
                 buf
             })();
 
-            self.dupl.ReleaseFrame().map_err(|_| ())?;
+            if !matches!(&out, Some(DxgiOutcome::Resident(_))) {
+                self.release_frame()?;
+            }
             out.ok_or(())
         }
     }

@@ -1561,7 +1561,7 @@ impl Engine {
         stats.logical_cpus = logical_cpus;
         stats.mem_mb = mem;
         let renderer = inner.renderer.lock().clone();
-        stats.gpu = inner.gpu.lock().sample(&renderer);
+        stats.gpu = inner.gpu.lock().sample(&renderer, self.preview_visible());
         stats
     }
 

@@ -84,9 +84,14 @@ pub(crate) struct GpuSampler {
 }
 
 impl GpuSampler {
-    pub fn sample(&mut self, renderer: &Renderer) -> GpuStats {
+    pub fn sample(&mut self, renderer: &Renderer, preview_visible: bool) -> GpuStats {
         let now = Instant::now();
-        if !self.last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(900)) {
+        let interval = if cfg!(target_os = "windows") && !preview_visible {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(900)
+        };
+        if !self.last.is_some_and(|t| now.saturating_duration_since(t) < interval) {
             self.last = Some(now);
             let registry_id = match renderer {
                 Renderer::Metal { registry_id, .. } => Some(*registry_id),

@@ -159,6 +159,7 @@ pub struct MainView {
     history: History,
     /// Pantallas conectadas en la última comprobación (`sync_displays`).
     displays_seen: Vec<u32>,
+    last_device_refresh: Option<Instant>,
     clipboard: Option<Clip>,
     /// Panel con el que se interactuó por última vez: decide qué copia ⌘C.
     target: EditTarget,
@@ -293,6 +294,7 @@ impl MainView {
             system_slider,
             history,
             displays_seen: Vec::new(),
+            last_device_refresh: None,
             clipboard: None,
             target: EditTarget::Sources,
             countdowns_shown,
@@ -320,7 +322,14 @@ impl MainView {
     }
 
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
-        self.sync_displays(cx);
+        // Keep audio failover responsive while the hidden Windows UI polls device lists less often.
+        let refresh_devices = !cfg!(target_os = "windows")
+            || self.engine.preview_visible()
+            || self.last_device_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        if refresh_devices {
+            self.last_device_refresh = Some(Instant::now());
+            self.sync_displays(cx);
+        }
         let stats = self.engine.stats();
         // Los dispositivos se consultan en segundo plano: AVFoundation puede
         // tardar mientras se conecta uno (Bluetooth, USB) y aquí congelaría la
@@ -333,7 +342,9 @@ impl MainView {
                 crate::engine::sys::autoreleasepool(|| {
                     // Sigue al micro elegido cuando se enchufa y vuelve al predeterminado si se desenchufa.
                     engine.check_audio_devices();
-                    *slot.lock() = Some((devices::list_microphones(), devices::default_microphone()));
+                    if refresh_devices {
+                        *slot.lock() = Some((devices::list_microphones(), devices::default_microphone()));
+                    }
                 });
                 probing.store(false, std::sync::atomic::Ordering::Release);
             })

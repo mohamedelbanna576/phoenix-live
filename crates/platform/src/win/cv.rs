@@ -56,6 +56,18 @@ impl BytesPool {
         vec![0u8; len]
     }
 
+    /// For full overwrites, avoid clearing several megabytes before copying the frame.
+    pub(super) fn take_empty(&self, len: usize) -> Vec<u8> {
+        let mut guard = self.entries.lock();
+        if let Some(ix) = guard.iter().position(|b| b.capacity() >= len && b.capacity() <= len.saturating_mul(2)) {
+            let mut buf = guard.swap_remove(ix);
+            buf.clear();
+            return buf;
+        }
+        drop(guard);
+        Vec::with_capacity(len)
+    }
+
     /// Returns a buffer to the pool if capacity permits.
     pub fn recycle(&self, buf: Vec<u8>) {
         if buf.capacity() == 0 {
@@ -1025,6 +1037,23 @@ mod tests {
         assert!(PixelBuffer::opaque_layers(vec![(base.clone(), 0, 0), (red, 3, 2)]).is_none());
         let alpha = PixelBuffer::new_bgra(1, 1, vec![0; 4]).unwrap();
         assert!(PixelBuffer::opaque_layers(vec![(base, 0, 0), (alpha, 0, 0)]).is_none());
+    }
+
+    #[test]
+    fn preview_overwrite_reuses_storage_without_publishing_old_pixels() {
+        let pool = BytesPool::new(2);
+        let old = vec![0xff; 64];
+        let ptr = old.as_ptr();
+        pool.recycle(old);
+        let mut bytes = pool.take_empty(48);
+        assert_eq!(bytes.as_ptr(), ptr);
+        assert!(bytes.is_empty());
+        bytes.extend_from_slice(&[0x22; 48]);
+        assert_eq!(bytes, [0x22; 48]);
+        pool.recycle(bytes);
+        let bigger = pool.take_empty(128);
+        assert!(bigger.is_empty());
+        assert!(bigger.capacity() >= 128);
     }
 
     #[test]
