@@ -95,14 +95,23 @@ fn play(
             sleep_cancel(Duration::from_secs(2), cancelled);
             continue;
         };
-        let start = playback_origin(Instant::now(), fps);
+        let mut start = playback_origin(Instant::now(), fps);
         let mut produced = false;
         while !cancelled.load(Ordering::Relaxed) {
+            // The engine keeps consuming while streaming or recording, even when
+            // minimized. Suspend the decoder only when there is no consumer.
+            if !active.load(Ordering::Acquire) {
+                let paused = Instant::now();
+                while !active.load(Ordering::Acquire) && !cancelled.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                start += paused.elapsed();
+                continue;
+            }
             match reader.next_sample() {
                 Ok(Some(DecodedMedia::Video { pts_secs, frame })) => {
                     produced = true;
-                    // Pace even when hidden. Otherwise the reader races to EOF
-                    // and floods the audio queue while preview is suspended.
+                    // Keep the media timeline aligned with the compositor after resume.
                     let target = start + Duration::from_secs_f64(pts_secs.max(0.0));
                     let wait = target.saturating_duration_since(Instant::now());
                     if !wait.is_zero() {
@@ -160,4 +169,33 @@ fn file_playback_stays_between_compositor_ticks() {
             assert!(at - tick >= margin && next - at >= margin);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires PHOENIX_TEST_MEDIA with motion and audio"]
+fn inactive_video_suspends_and_resumes_both_tracks() {
+    let path = std::env::var("PHOENIX_TEST_MEDIA").unwrap();
+    let slot = Arc::new(FrameSlot::default());
+    let control = Arc::new(VideoControl::default());
+    let active = Arc::new(AtomicBool::new(true));
+    let player = VideoPlayer::start(&path, slot.clone(), control.clone(), active.clone(), 60);
+    let wait_for_av = |previous| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while slot.generation() < previous + 5 || !control.audio.is_live() {
+            assert!(Instant::now() < deadline, "video or audio failed to start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for_av(0);
+    active.store(false, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(150));
+    let paused = slot.generation();
+    std::thread::sleep(Duration::from_millis(650));
+    assert_eq!(paused, slot.generation());
+    assert!(!control.audio.is_live());
+    active.store(true, Ordering::Release);
+    wait_for_av(paused);
+    active.store(false, Ordering::Release);
+    drop(player);
 }

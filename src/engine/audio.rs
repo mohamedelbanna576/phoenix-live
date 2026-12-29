@@ -757,11 +757,11 @@ impl Mixer {
 
     fn process(&self, mix: &mut [f32], block_time: Instant, discontinuity: bool) {
         mix.fill(0.0);
-        self.mic.mix_into(mix, block_time);
-        self.system.mix_into(mix, block_time);
+        let mut mixed = self.mic.mix_into(mix, block_time);
+        mixed |= self.system.mix_into(mix, block_time);
         self.media.lock().retain(|input| {
             let Some(input) = input.upgrade() else { return false };
-            input.mix_into(mix, block_time);
+            mixed |= input.mix_into(mix, block_time);
             true
         });
         // También sin entradas: el limitador retrasa la señal y tiene que
@@ -771,6 +771,14 @@ impl Mixer {
             let mut limiter = self.limiter.lock();
             if discontinuity {
                 limiter.reset();
+            }
+            // An empty mix still needs the limiter tail and a continuous AAC clock.
+            if !mixed && limiter.is_idle() {
+                drop(limiter);
+                for encoding in self.encodings.lock().iter_mut() {
+                    encoding.encode(mix, block_time, discontinuity);
+                }
+                return;
             }
             limiter.process(frames);
         }

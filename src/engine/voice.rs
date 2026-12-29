@@ -238,6 +238,13 @@ impl Default for Limiter {
 }
 
 impl Limiter {
+    pub(super) fn is_idle(&self) -> bool {
+        self.envelope == 1.0
+            && self.average.iter().all(|&gain| gain == 1.0)
+            && self.window.front().is_none_or(|&(_, gain)| gain == 1.0)
+            && self.delay.iter().all(|frame| *frame == [0.0; CHANNELS])
+    }
+
     pub fn reset(&mut self) {
         self.delay.fill([0.0; CHANNELS]);
         self.delay_pos = 0;
@@ -350,6 +357,23 @@ mod tests {
         }
         assert_eq!(Compressor::static_reduction(-30.0), 0.0);
         assert!((Compressor::static_reduction(0.0) - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn idle_limiter_never_skips_a_delayed_sample() {
+        let mut limiter = Limiter::default();
+        assert!(limiter.is_idle());
+        limiter.process(&mut [[0.25; CHANNELS]]);
+        assert!(!limiter.is_idle());
+        let mut tail = vec![[0.0; CHANNELS]; LIMITER_LOOKAHEAD];
+        limiter.process(&mut tail);
+        assert_eq!(tail.last(), Some(&[0.25; CHANNELS]));
+        assert!(limiter.is_idle());
+        limiter.process(&mut [[2.0; CHANNELS]]);
+        limiter.process(&mut tail);
+        assert!(!limiter.is_idle());
+        limiter.reset();
+        assert!(limiter.is_idle());
     }
 
     #[test]

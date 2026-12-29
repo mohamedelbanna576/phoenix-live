@@ -54,6 +54,7 @@ exclude = ["vendor"]
 # registrar los elementos enfocables ya no reordena un árbol en cada frame.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [profile.dev]
 opt-level = 1
