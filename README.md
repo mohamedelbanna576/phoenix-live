@@ -19,10 +19,10 @@
 
 ## Get Phoenix Live
 
-| Platform | Download 0.5.0 | Open the app |
+| Platform | Download 0.5.1 | Open the app |
 | --- | --- | --- |
-| **Windows 10 / 11** · x64 | [Windows ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.0/PhoenixLive-0.5.0-windows-x64.zip) | Extract and launch `PhoenixLive.exe`. |
-| **macOS 14+** · Apple Silicon | [macOS ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.0/PhoenixLive-0.5.0-macos-arm64.zip) | Extract and move `Phoenix Live.app` to Applications. |
+| **Windows 10 / 11** · x64 | [Windows ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.1/PhoenixLive-0.5.1-windows-x64.zip) | Extract and launch `PhoenixLive.exe`. |
+| **macOS 14+** · Apple Silicon | [macOS ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.1/PhoenixLive-0.5.1-macos-arm64.zip) | Extract and move `Phoenix Live.app` to Applications. |
 
 > [!NOTE]
 > Sign in to GitHub with repository access to download [releases and SHA-256 checksums](https://github.com/mohamedelbanna576/phoenix-live/releases). Updates are manual while this repository is private. The Windows executable is unsigned. The Mac build is ad-hoc signed without Apple notarization, so Gatekeeper may block it.
@@ -76,6 +76,23 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ## Performance on Windows
 
+### Exclusive fullscreen · 0.5.1
+
+| Median | No capture | Phoenix Live 0.5.1 | OBS 33.0.3 |
+| --- | ---: | ---: | ---: |
+| Total CPU | — | 0.84% | 0.44% |
+| Private memory | — | 247.4 MiB | 378.8 MiB |
+| GPU engine time | — | 93.3 ms/s | 176.7 ms/s |
+| Scene FPS | 1189.03 | 993.79 | 1168.64 |
+| 1% low | 844.68 | 743.6 | 830.89 |
+| Stream frames in 30 s | — | 1800 | 1800 |
+
+The race fixture requested DXGI exclusive fullscreen and checked the swap chain and focus on every frame. Both apps streamed 1080p60 over local RTMP. Each setup ran three times for 30 seconds after a 12-second warm-up. Scene FPS measures uncapped Present calls in a synthetic workload. Results for commercial games can differ. Phoenix delivered 1,797, 1,800 and 1,801 video packets in the three windows, with a maximum gap of 50 ms. OBS delivered 1,800 in each with a maximum gap of 17 ms. OBS used less CPU and sustained higher scene FPS. Phoenix used less private memory and GPU engine time.
+
+[Fullscreen measurements](docs/fullscreen-v0.5.1.json) · [How to reproduce](docs/PERFORMANCE.md)
+
+### File playback · earlier development build
+
 [Phoenix Live development build aa14c87](https://github.com/mohamedelbanna576/phoenix-live/commit/aa14c870e2a63fc40fdf54232dc776de0c12e4e9) and OBS Studio 33.0.3 streamed the same video, logo and stereo audio at 1080p60. Each delivered 3,600 frames in each measured minute. These are medians from three runs per app with full previews and hardware decoding enabled.
 
 | Metric | Phoenix Live development | OBS Studio 33.0.3 |
@@ -89,7 +106,7 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 | Sampled SSIM | 0.98573 | 0.98532 |
 | Sampled PSNR | 38.03 dB | 38.11 dB |
 
-OBS used 0.11 percentage points less CPU. Phoenix used less memory and GPU engine time on this laptop. File decoding and encoder presets affect these results. Exclusive fullscreen gaming performance remains unmeasured in this comparison.
+OBS used 0.11 percentage points less CPU. Phoenix used less memory and GPU engine time on this laptop. File decoding and encoder presets affect these results.
 
 [Method and two-hour stability test](docs/PERFORMANCE.md) · [Raw measurements](docs/benchmark-windows-aa14c87.json) · [Two-hour log summary](docs/soak-aa14c87.json)
 

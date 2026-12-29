@@ -1,6 +1,33 @@
 # Phoenix Live vs OBS Studio on Windows
 
-## 1080p60 · 29 December 2026
+## Exclusive fullscreen · 0.5.1 · 29 December 2026
+
+| Median | No capture | Phoenix Live 0.5.1 | OBS 33.0.3 |
+| --- | ---: | ---: | ---: |
+| Total CPU | — | 0.84% | 0.44% |
+| Private memory | — | 247.4 MiB | 378.8 MiB |
+| GPU engine time | — | 93.3 ms/s | 176.7 ms/s |
+| Scene FPS | 1189.03 | 993.79 | 1168.64 |
+| 1% low | 844.68 | 743.6 | 830.89 |
+| Stream frames in 30 s | — | 1800 | 1800 |
+
+The race fixture requested DXGI exclusive fullscreen and checked the swap chain and focus on every frame. Both apps streamed 1080p60 over local RTMP. Each setup ran three times for 30 seconds after a 12-second warm-up. Scene FPS measures uncapped Present calls in a synthetic workload. Results for commercial games can differ. Phoenix delivered 1,797, 1,800 and 1,801 video packets in the three windows, with a maximum gap of 50 ms. OBS delivered 1,800 in each with a maximum gap of 17 ms. OBS used less CPU and sustained higher scene FPS. Phoenix used less private memory and GPU engine time.
+
+[Raw telemetry and hashes](fullscreen-v0.5.1.json) cover a Windows 11 laptop with a Core i7-13700H and RTX 4060 Laptop GPU. The 1% low is 1,000 divided by the mean of the slowest 1% of Present intervals in milliseconds. The display refresh rate does not limit Present calls in this fixture. No-capture numbers are the standalone scene. CPU, memory and GPU engine time refer to the streaming app process tree only.
+
+Phoenix used DXGI monitor capture with the game in focus. OBS used Game Capture. Both clients were minimized. The target was NVIDIA H.264 High, 6,000 kbps CBR, two-second GOP, no B-frames and 48 kHz stereo AAC at 160 kbps. The scene was silent. Encoded silence used different bitrates. NVIDIA Media Foundation and NVENC P5 use different internal settings.
+
+Every stream was decoded. A check at five samples per second found the cyan car in all 900 samples across six streams. FFmpeg detected no freeze lasting 500 ms. An independent focus-loss recording showed the test colors, a blank interval while minimized, then the second color after restoring fullscreen.
+
+Use an interactive 1920×1080 desktop, close OBS and run from an x64 Visual Studio developer shell. Focus the test window when prompted. Interrupted runs are invalid.
+
+```powershell
+cargo build --release --locked
+./scripts/test-fullscreen.ps1
+python scripts/benchmark-windows.py --fps 60 --race --warmup 12 --duration 30 --output race.json
+```
+
+## File playback · 1080p60 · 29 December 2026
 
 [Phoenix Live development build aa14c87](https://github.com/mohamedelbanna576/phoenix-live/commit/aa14c870e2a63fc40fdf54232dc776de0c12e4e9) and OBS Studio 33.0.3 streamed the same video, logo and stereo audio at 1080p60. Each delivered 3,600 frames in each measured minute. These are medians from three runs per app with full previews and hardware decoding enabled.
 
@@ -15,7 +42,7 @@
 | Sampled SSIM | 0.98573 | 0.98532 |
 | Sampled PSNR | 38.03 dB | 38.11 dB |
 
-OBS used 0.11 percentage points less CPU. Phoenix used less memory and GPU engine time on this laptop. File decoding and encoder presets affect these results. Exclusive fullscreen gaming performance remains unmeasured in this comparison.
+OBS used 0.11 percentage points less CPU. Phoenix used less memory and GPU engine time on this laptop. File decoding and encoder presets affect these results.
 
 Windows 11, Core i7-13700H, 20 logical processors, RTX 4060 Laptop GPU. The 90-second source used MJPEG/PCM and a 96 px logo. Both apps sent local RTMP, NVIDIA H.264 High, CBR 6,000 kbps, 120-frame GOP, zero B-frames and 160 kbps stereo AAC at 48 kHz. Phoenix used Media Foundation and D3D11. OBS used NVENC P5, quarter-resolution multipass and no lookahead. System audio and microphone capture were disabled. GPU engine time can include concurrent work and does not represent GPU utilization.
 
@@ -38,7 +65,7 @@ The [separate Phoenix-only test](soak-aa14c87.json) looped a 90-second file with
 
 ### Reproduce on Windows
 
-Use the scripts from [the performance branch](https://github.com/mohamedelbanna576/phoenix-live/tree/perf/windows-1080p60/scripts) with a release build. Close OBS first. The interactive fullscreen race is a separate test and was deferred.
+Use the scripts from [the performance branch](https://github.com/mohamedelbanna576/phoenix-live/tree/perf/windows-1080p60/scripts) with a release build. Close OBS first. The interactive race above is separate from file playback.
 
 ```powershell
 python scripts/benchmark-windows.py --fps 60 --obs-hw-decode --quality --output results.json

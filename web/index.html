@@ -96,7 +96,7 @@
         <div class="cta">
           <a class="download" href="https://github.com/mohamedelbanna576/phoenix-live/releases/latest">
             <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M7 1h2v8h2l-3 3-3-3h2zM2 13h12v2H2z" fill="currentColor"/></svg>
-            <span data-i18n="download">Download Phoenix Live</span>
+            <span data-i18n="download">Download Phoenix Live 0.5.1</span>
           </a>
           <a class="source" href="https://github.com/mohamedelbanna576/phoenix-live" data-i18n="source">View the code</a>
         </div>
@@ -150,13 +150,36 @@
       </ul>
     </section>
 
-    <section class="perf" id="performance" aria-labelledby="perf-title">
+    <section class="race" id="performance" aria-labelledby="race-title">
+      <div class="race-heading">
+        <span class="race-version">PHOENIX LIVE 0.5.1 &nbsp; / &nbsp; WINDOWS</span>
+        <h2 id="race-title" data-i18n="raceTitle">Exclusive fullscreen</h2>
+        <p data-i18n="raceLead">We streamed a Direct3D 11 racing scene at 1080p60. The test checked fullscreen status and window focus on every frame, then verified the car in the received video.</p>
+      </div>
+      <div class="race-table">
+        <table>
+          <thead><tr><th data-i18n="raceMetric">Metric</th><th>Phoenix</th><th>OBS</th></tr></thead>
+          <tbody>
+            <tr><th scope="row" data-i18n="raceCpu">Total CPU</th><td>0.84%</td><td>0.44%</td></tr>
+            <tr><th scope="row" data-i18n="racePriv">Private RAM</th><td>247.4 MiB</td><td>378.8 MiB</td></tr>
+            <tr><th scope="row" data-i18n="raceGpu">GPU engine time</th><td>93.3 ms/s</td><td>176.7 ms/s</td></tr>
+            <tr><th scope="row" data-i18n="raceFrames">Stream frames</th><td>1800</td><td>1800</td></tr>
+            <tr><th scope="row" data-i18n="raceFPS">Scene FPS</th><td>993.79</td><td>1168.64</td></tr>
+            <tr><th scope="row" data-i18n="raceLow">1% low</th><td>743.6</td><td>830.89</td></tr>
+          </tbody>
+        </table>
+        <p class="method" data-i18n="raceMethod">Medians of three 30-second runs per setup. Without capture, the scene submitted 1189.03 FPS with a 1% low of 844.68. These are uncapped Present rates in a synthetic scene. Phoenix delivered 1,797–1,801 frames per window, OBS 1,800. Commercial games may behave differently.</p>
+        <p class="method" data-i18n="raceConfig">Phoenix used DXGI monitor capture. OBS 33.0.3 used Game Capture. Both sent NVIDIA H.264 at 6,000 kbps to a local receiver on the same i7-13700H and RTX 4060 laptop. Fullscreen monitor capture can include notifications.</p>
+      </div>
+    </section>
+
+    <section class="perf" id="file-playback" aria-labelledby="perf-title">
       <div class="perf-copy" data-reveal>
-        <h2 id="perf-title" data-i18n="perfTitle">Streaming on Windows</h2>
+        <h2 id="perf-title" data-i18n="perfTitle">Video file playback</h2>
         <p data-i18n="perfLead">At 1080p60, Phoenix used less memory and GPU engine time. OBS used 0.11 percentage points less total CPU. Both delivered 3,600 frames in every measured minute.</p>
         <details class="bench-details">
           <summary class="bench-link" data-i18n="benchLink">Test setup and two-hour results</summary>
-          <p data-i18n="benchScene">The development build and OBS streamed the same moving video, stereo tone and logo over local RTMP. Both used hardware decoding and full previews. This test covers file playback. Exclusive fullscreen game benchmarks are pending.</p>
+          <p data-i18n="benchScene">The development build and OBS streamed the same moving video, stereo tone and logo over local RTMP. Both used hardware decoding and full previews. This test covers file playback. See the separate fullscreen test above.</p>
           <p data-i18n="benchSoak">In a separate two-hour run with Eco Preview, Phoenix delivered 431,893 of 432,000 expected video frames. The longest gap was 217 ms. The stream stayed at a target of 60 fps while preview was capped at 30 fps.</p>
         </details>
         <p class="legend">

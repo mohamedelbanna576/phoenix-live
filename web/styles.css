@@ -531,6 +531,32 @@ h2 {
 
 /* Consumo */
 
+.race {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  gap: clamp(32px, 6vw, 80px);
+  width: min(var(--wrap), 100% - 2 * var(--gutter));
+  margin: auto;
+  padding-block: 60px;
+  border-block: 1px solid var(--line);
+  scroll-margin-top: var(--top);
+}
+.race-version { font: 500 13px var(--pixel); letter-spacing: .055em; color: var(--accent); }
+.race-heading h2 { margin: 18px 0; }
+.race-heading p { color: var(--text); }
+.race-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.race-table th, .race-table td {
+  font-size: clamp(13px, 1.5vw, 16px);
+  text-align: right;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.race-table th:first-child { text-align: left; font-weight: 450; color: var(--text); }
+.race-table tr > :nth-child(2) { color: var(--accent); }
+.race-table .method { margin: 16px 0 0; }
+@media (max-width: 860px) { .race { grid-template-columns: minmax(0, 1fr); } }
+
 .perf {
   display: grid;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
