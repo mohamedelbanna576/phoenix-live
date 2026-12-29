@@ -1,5 +1,17 @@
 # Phoenix Live vs OBS Studio on Windows
 
+## Minimized video playback
+
+The Windows renderer now skips hidden and minimized windows. With no preview, recording or live output, video playback pauses and resumes from the playback position when needed. The mixer can bypass idle limiter processing after its delayed samples have drained. Audio encoding still follows its normal timeline.
+
+The [measurements](cpu-8623f7e.json) compare `033ea2c` and `8623f7e` in A/B/B/A order. Mean minimized process CPU changed from 1.06% to 0.01%. Use the same local 1080p60 MJPEG file with audio for both builds.
+
+```powershell
+python scripts/benchmark-idle-windows.py clip.avi old.exe new.exe --seconds 12 --output idle.json
+```
+
+In a separate exclusive fullscreen test, the previous build used 0.39%, the new build used 0.46% and OBS used 0.83% of total CPU. Each stream passed all 150 content checks. One 30-second run per application cannot establish a consistent ranking. The synthetic workload, receiver and encoder settings follow the exclusive fullscreen test below.
+
 ## Development CPU test
 
 We compared the 0.5.1 executable with Windows build `033ea2c` using the exclusive DXGI scene below. The [raw results](cpu-033ea2c.json) include both executable hashes. Each build completed three 30-second windows after 12 seconds of warm-up. One interrupted baseline warm-up was repeated. All six streams delivered 1,800 frames with 150 verified game samples each.

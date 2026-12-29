@@ -82,7 +82,28 @@ def check_capture_cpu():
     print("Verified development CPU comparison")
 
 
+def check_idle_cpu():
+    report = json.loads((ROOT / "docs/cpu-8623f7e.json").read_text(encoding="utf-8"))
+    page = (ROOT / "web/index.html").read_text(encoding="utf-8")
+    runs = report["runs"]
+    if report["seconds"] != 12 or [r["build"] for r in runs] != ["before", "after", "after", "before"]:
+        raise ValueError("Invalid minimized playback comparison")
+    values = [
+        statistics.mean(r["minimized_cpu_pct"] for r in runs if r["build"] == build)
+        for build in ("before", "after")
+    ]
+    if f"{values[0]:.2f}% → {values[1]:.2f}%" not in page:
+        raise ValueError("Website differs from minimized playback measurements")
+    live = report["fullscreen"]
+    for app in ("before", "after", "obs"):
+        row = live[app]
+        if row["verified_game_samples"] != 150 or row["freezes_500ms"] or row["video_frames"] < 1770:
+            raise ValueError(f"Incomplete stream for {app}")
+    print("Verified minimized playback and live samples")
+
+
 def main():
+    check_idle_cpu()
     check_capture_cpu()
     readme = (ROOT / "README.md").read_text(encoding="utf-8").split("## Performance on Windows", 1)[1]
     readme = readme.split("## Build from source", 1)[0]

@@ -1,0 +1,105 @@
+{
+  "seconds": 12,
+  "clip_sha256": "9cf600198b76539474751c1bf95b4b15716206315d1504d0d5e6e11d11609cb0",
+  "runs": [
+    {
+      "build": "before",
+      "sha256": "8517bbafd14eb7530b4b3294f8c6fdbf0c7d01a3b9245bfcfab709a92e60bc93",
+      "minimized_cpu_pct": 0.82,
+      "restored_cpu_pct": 3.222
+    },
+    {
+      "build": "after",
+      "sha256": "a3b914bf2680c3011ca2ff6d1eadc7c0a5984d5c82e45a66580ef5fd252b8bff",
+      "minimized_cpu_pct": 0.007,
+      "restored_cpu_pct": 2.011
+    },
+    {
+      "build": "after",
+      "sha256": "a3b914bf2680c3011ca2ff6d1eadc7c0a5984d5c82e45a66580ef5fd252b8bff",
+      "minimized_cpu_pct": 0.013,
+      "restored_cpu_pct": 2.578
+    },
+    {
+      "build": "before",
+      "sha256": "8517bbafd14eb7530b4b3294f8c6fdbf0c7d01a3b9245bfcfab709a92e60bc93",
+      "minimized_cpu_pct": 1.296,
+      "restored_cpu_pct": 2.441
+    }
+  ],
+  "commits": {
+    "before": "033ea2c",
+    "after": "8623f7e"
+  },
+  "setup": "i7-13700H, 20 logical processors, RTX 4060 Laptop GPU. 1080p60 looping MJPEG, preview only, microphone and system audio off. Four seconds after minimizing, measure process CPU for 12 seconds. Restored samples last 4 seconds.",
+  "stream_note": "Separate single 30-second 1080p60 exclusive D3D11 runs after 12 s warm-up. H.264 6000 kbps, AAC 160 kbps, silent fixture over local RTMP. Phoenix DXGI monitor capture, OBS Game Capture. Clients minimized. Process-tree CPU normalized across 20 logical processors.",
+  "fullscreen": {
+    "before": {
+      "cpu_one_core_pct": 7.9,
+      "cpu_time_pct": 0.39,
+      "mem_rss_mb": 135.8,
+      "mem_priv_mb": 248.3,
+      "gpu_ms_s": 91.4,
+      "threads": 66.3,
+      "frames": "2639",
+      "end_frame": 2639,
+      "present_fps": 1022.4,
+      "one_percent_low": 749.55,
+      "video_kbps": 5996.7,
+      "video_frames": 1800,
+      "max_gap_ms": 17,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.0,
+      "silences_500ms": 1,
+      "audio_mean_db": -91.0,
+      "freezes_500ms": 0,
+      "verified_game_samples": 150
+    },
+    "after": {
+      "cpu_one_core_pct": 9.3,
+      "cpu_time_pct": 0.46,
+      "mem_rss_mb": 138.7,
+      "mem_priv_mb": 245.6,
+      "gpu_ms_s": 91.5,
+      "threads": 65.3,
+      "frames": "2640",
+      "end_frame": 2640,
+      "present_fps": 1015.79,
+      "one_percent_low": 803.69,
+      "video_kbps": 6126.9,
+      "video_frames": 1800,
+      "max_gap_ms": 17,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 160.1,
+      "silences_500ms": 1,
+      "audio_mean_db": -91.0,
+      "freezes_500ms": 0,
+      "verified_game_samples": 150
+    },
+    "obs": {
+      "cpu_one_core_pct": 16.6,
+      "cpu_time_pct": 0.83,
+      "mem_rss_mb": 336.9,
+      "mem_priv_mb": 373.1,
+      "gpu_ms_s": 176.3,
+      "threads": 47.7,
+      "frames": "2641",
+      "end_frame": 2641,
+      "present_fps": 1176.67,
+      "one_percent_low": 846.81,
+      "video_kbps": 5997.6,
+      "video_frames": 1800,
+      "max_gap_ms": 17,
+      "median_gop_seconds": 2.0,
+      "audio_kbps": 2.3,
+      "silences_500ms": 1,
+      "audio_mean_db": -91.0,
+      "freezes_500ms": 0,
+      "verified_game_samples": 150
+    }
+  },
+  "main_thread_million_cycles_per_second": {
+    "before": 54.3,
+    "after": 2.7
+  }
+}

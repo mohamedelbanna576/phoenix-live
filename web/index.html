@@ -156,11 +156,17 @@
         <h2 id="race-title" data-i18n="raceTitle">Exclusive fullscreen</h2>
         <p data-i18n="raceLead">We streamed a Direct3D 11 racing scene at 1080p60. The test checked fullscreen status and window focus on every frame, then verified the car in the received video.</p>
         <aside class="cpu-test" aria-labelledby="cpu-title">
-          <h3 id="cpu-title" data-i18n="cpuTitle">CPU test · development build</h3>
+          <h3 id="cpu-title" data-i18n="cpuIdle">Minimized video · development build</h3>
+          <strong>1.06% → 0.01%</strong>
+          <p data-i18n="idleNote">Average total CPU with a looping video, no stream or recording and two 12-second samples per build. Playback pauses while the preview is hidden.</p>
+          <p data-i18n="liveSpot">In a separate 30-second fullscreen stream, the latest build used 0.46% total CPU and OBS used 0.83%. One run per app.</p>
+          <details class="bench-details">
+          <summary class="bench-link" data-i18n="cpuTitle">Earlier capture tests</summary>
           <strong>44.4 → 28.6</strong>
           <p data-i18n="cpuCycles">Million cycles per second on the capture thread. The median fell 36% across three runs per build.</p>
           <p data-i18n="cpuTotal">Total CPU was similar. The 0.5.1 build used 0.52% and the development build used 0.54%. Both delivered 1,800 frames in every 30-second run.</p>
           <p data-i18n="batteryCpu">In one separate run on battery, Phoenix used 1.79% total CPU and OBS used 4.38%. OBS sustained 630 scene FPS versus 397 for Phoenix. Both streams delivered 1,800 frames.</p>
+          </details>
           <p class="method" data-i18n="cpuNote">Separate 1080p60 tests on the same laptop. The download remains version 0.5.1.</p>
         </aside>
       </div>

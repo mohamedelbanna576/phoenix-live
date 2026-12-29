@@ -76,6 +76,21 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ## Performance on Windows
 
+### Windows background CPU · development build `8623f7e`
+
+With a looping video minimized and no output running, average total CPU moved from **1.06% to 0.01%** across two 12-second samples per build. Streaming and recording keep the engine active.
+
+Separate exclusive fullscreen spot check at 1080p60, one 30-second run per app.
+
+| Metric | Previous build | Current build | OBS 33.0.3 |
+| --- | ---: | ---: | ---: |
+| Total CPU | 0.39% | 0.46% | 0.83% |
+| Scene FPS | 1022.4 | 1015.79 | 1176.67 |
+| Stream frames | 1800 | 1800 | 1800 |
+| Longest gap | 17 ms | 17 ms | 17 ms |
+
+[Raw results](docs/cpu-8623f7e.json) · [Reproduction steps](docs/PERFORMANCE.md#minimized-video-playback)
+
 ### Windows CPU follow-up · development build `033ea2c`
 
 Three 30-second exclusive fullscreen runs per build, recorded at 1080p60 on the same laptop. The capture thread used 36% fewer cycles per second. Total CPU varied across runs and showed no consistent reduction.
