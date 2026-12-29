@@ -111,6 +111,15 @@ def check_idle_cpu():
         row = page.split(f'data-i18n="{label}"', 1)[-1].split("</tr>", 1)[0]
         if cells not in row:
             raise ValueError(f"Website differs from fullscreen measurements for {label}")
+    for field, unit in (
+        ("mem_rss_mb", " MiB"), ("mem_priv_mb", " MiB"), ("gpu_ms_s", " ms/s"),
+        ("cpu_one_core_pct", "%"), ("cpu_time_pct", "%"),
+    ):
+        values = [live[app][field] for app in ("after", "obs")]
+        for app, value in zip(("ml", "obs"), values):
+            bar = f'<div class="b {app}" style="--v: {value}; --max: {max(values)}"><span>{value}{unit}</span></div>'
+            if bar not in page:
+                raise ValueError(f"Incorrect fullscreen bar for {app} {field}")
     print("Verified minimized playback and live samples")
 
 

@@ -25,7 +25,7 @@
 | **macOS 14+** · Apple Silicon | [macOS ZIP](https://github.com/mohamedelbanna576/phoenix-live/releases/download/v0.5.2/PhoenixLive-0.5.2-macos-arm64.zip) | Extract and move `Phoenix Live.app` to Applications. |
 
 > [!NOTE]
-> Sign in to GitHub with repository access to download [releases and SHA-256 checksums](https://github.com/mohamedelbanna576/phoenix-live/releases). Updates are manual while this repository is private. The Windows executable is unsigned. The Mac build is ad-hoc signed without Apple notarization, so Gatekeeper may block it.
+> Download [releases and SHA-256 checksums](https://github.com/mohamedelbanna576/phoenix-live/releases). No GitHub account is required. The Windows executable is unsigned. The Mac build is ad-hoc signed without Apple notarization, so Gatekeeper may block it.
 
 ## Your first stream
 

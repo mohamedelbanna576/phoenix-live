@@ -39,7 +39,7 @@
       }
     })();
   </script>
-  <script src="main.js?v=052" defer></script>
+  <script src="main.js?v=052a" defer></script>
   <script src="signal.js" defer></script>
 </head>
 <body>
@@ -102,7 +102,7 @@
         </div>
         <ul class="facts">
           <li data-i18n="requires">Windows 10/11 (x64) &amp; macOS 14+ (Apple Silicon)</li>
-          <li data-i18n="free">Downloads and code require repository access</li>
+          <li data-i18n="free">Free download · No GitHub account needed</li>
         </ul>
       </div>
     </section>
@@ -187,17 +187,17 @@
       </div>
     </section>
 
-    <section class="perf" id="file-playback" aria-labelledby="perf-title">
+    <section class="perf" id="fullscreen-metrics" aria-labelledby="perf-title">
       <div class="perf-copy" data-reveal>
-        <h2 id="perf-title" data-i18n="perfTitle">File playback · earlier build</h2>
-        <p data-i18n="perfLead">At 1080p60, Phoenix used less memory and GPU engine time. OBS used 0.11 percentage points less total CPU. Both delivered 3,600 frames in every measured minute.</p>
-        <details class="bench-details">
-          <summary class="bench-link" data-i18n="benchLink">Test setup and two-hour results</summary>
-          <p data-i18n="benchScene">The development build and OBS streamed the same moving video, stereo tone and logo over local RTMP. Both used hardware decoding and full previews. This test covers file playback. See the separate fullscreen test above.</p>
-          <p data-i18n="benchSoak">In a separate two-hour run with Eco Preview, Phoenix delivered 431,893 of 432,000 expected video frames. The longest gap was 217 ms. The stream stayed at a target of 60 fps while preview was capped at 30 fps.</p>
+        <h2 id="perf-title" data-i18n="perfTitle">Fullscreen resource use</h2>
+        <p data-i18n="perfLead">Both apps delivered 1,800 frames at 1080p60. Phoenix used less CPU, memory and GPU time in this run. OBS sustained higher scene FPS.</p>
+        <details class="bench-details" id="file-playback">
+          <summary class="bench-link" data-i18n="benchLink">File playback · separate tests</summary>
+          <p data-i18n="benchScene">With the earlier Phoenix build 033ea2c, two MJPEG runs averaged 1.94% total CPU. One H.264 run used 1.17% with higher GPU time. These file tests did not include a matching OBS run.</p>
+          <p data-i18n="benchSoak">An earlier two-hour test on build aa14c87 with Eco Preview delivered 431,893 of 432,000 expected frames.</p>
         </details>
         <p class="legend">
-          <span class="key key-ml">Phoenix Live · dev aa14c87</span>
+          <span class="key key-ml">Phoenix Live · 8623f7e</span>
           <span class="key key-obs">OBS Studio 33.0.3</span>
         </p>
       </div>
@@ -205,39 +205,39 @@
         <div class="metric">
           <span class="metric-name" data-i18n="memory">Memory (RSS)</span>
           <div class="bars">
-            <div class="b ml" style="--v: 182.9; --max: 524.7"><span>182.9 MiB</span></div>
-            <div class="b obs" style="--v: 524.7; --max: 524.7"><span>524.7 MiB</span></div>
+            <div class="b ml" style="--v: 138.7; --max: 336.9"><span>138.7 MiB</span></div>
+            <div class="b obs" style="--v: 336.9; --max: 336.9"><span>336.9 MiB</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="privateMem">Private RAM</span>
           <div class="bars">
-            <div class="b ml" style="--v: 302.0; --max: 724.1"><span>302.0 MiB</span></div>
-            <div class="b obs" style="--v: 724.1; --max: 724.1"><span>724.1 MiB</span></div>
+            <div class="b ml" style="--v: 245.6; --max: 373.1"><span>245.6 MiB</span></div>
+            <div class="b obs" style="--v: 373.1; --max: 373.1"><span>373.1 MiB</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="gpu">GPU time</span>
           <div class="bars">
-            <div class="b ml" style="--v: 386.4; --max: 635.5"><span>386.4 ms/s</span></div>
-            <div class="b obs" style="--v: 635.5; --max: 635.5"><span>635.5 ms/s</span></div>
+            <div class="b ml" style="--v: 91.5; --max: 176.3"><span>91.5 ms/s</span></div>
+            <div class="b obs" style="--v: 176.3; --max: 176.3"><span>176.3 ms/s</span></div>
           </div>
         </div>
         <div class="metric">
           <span class="metric-name" data-i18n="cpuCore">CPU (1 core)</span>
           <div class="bars">
-            <div class="b ml" style="--v: 33.8; --max: 33.8"><span>33.8%</span></div>
-            <div class="b obs" style="--v: 31.6; --max: 33.8"><span>31.6%</span></div>
+            <div class="b ml" style="--v: 9.3; --max: 16.6"><span>9.3%</span></div>
+            <div class="b obs" style="--v: 16.6; --max: 16.6"><span>16.6%</span></div>
           </div>
         </div>
         <div class="metric">
-          <span class="metric-name" data-i18n="cpu">CPU time¹</span>
+          <span class="metric-name" data-i18n="cpu">Total CPU¹</span>
           <div class="bars">
-            <div class="b ml" style="--v: 1.69; --max: 1.69"><span>1.69%</span></div>
-            <div class="b obs" style="--v: 1.58; --max: 1.69"><span>1.58%</span></div>
+            <div class="b ml" style="--v: 0.46; --max: 0.83"><span>0.46%</span></div>
+            <div class="b obs" style="--v: 0.83; --max: 0.83"><span>0.83%</span></div>
           </div>
         </div>
-        <p class="method" data-i18n="method">¹ Share of total CPU time across 20 logical processors. Median of three 60-second runs per app after 10 seconds of warm-up. Windows 11 · i7-13700H · RTX 4060 Laptop · NVIDIA H.264 at 6000 kbps CBR. Encoder presets differed.</p>
+        <p class="method" data-i18n="method">¹ Total CPU averages usage across 20 logical processors. Single-core CPU expresses the same work relative to one logical processor. One 30-second exclusive fullscreen run per app after 12 seconds of warm-up. The pre-release build used DXGI monitor capture and OBS used Game Capture.</p>
       </div>
     </section>
   </main>
