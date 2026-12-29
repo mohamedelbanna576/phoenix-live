@@ -55,7 +55,35 @@ def check(report, readme):
                 raise ValueError(f"README differs from measurements for {label}")
 
 
+def check_capture_cpu():
+    report = json.loads((ROOT / "docs/cpu-033ea2c.json").read_text(encoding="utf-8"))
+    page = (ROOT / "web/index.html").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    groups = []
+    for prefix in ("before", "after"):
+        runs = [r for name, r in report["samples"].items() if name.startswith(prefix)]
+        if len(runs) != 3 or any(
+            r["video_frames"] != 1800 or r["verified_game_samples"] != 150 or r["freezes_500ms"]
+            for r in runs
+        ):
+            raise ValueError(f"Incomplete fullscreen CPU measurements for {prefix}")
+        groups.append(runs)
+
+    def medians(field):
+        return [statistics.median(r[field] for r in runs) for runs in groups]
+
+    old, new = medians("capture_million_cycles_per_sec")
+    change = round(100 * (old - new) / old)
+    if f"{old} → {new}" not in page or f"fell {change}%" not in page:
+        raise ValueError("Website capture cost differs from measured cycles")
+    cpu = medians("cpu_time_pct")
+    if f"| Total CPU | {cpu[0]}% | {cpu[1]}% |" not in readme or any(f"{v}%" not in page for v in cpu):
+        raise ValueError("Total CPU differs from the fullscreen follow-up")
+    print("Verified development CPU comparison")
+
+
 def main():
+    check_capture_cpu()
     readme = (ROOT / "README.md").read_text(encoding="utf-8").split("## Performance on Windows", 1)[1]
     readme = readme.split("## Build from source", 1)[0]
     linked = 0

@@ -76,6 +76,20 @@ The app supports English and Spanish. Twitch and YouTube sign-in require [platfo
 
 ## Performance on Windows
 
+### Windows CPU follow-up · development build `033ea2c`
+
+Three 30-second exclusive fullscreen runs per build, recorded at 1080p60 on the same laptop. The capture thread used 36% fewer cycles per second. Total CPU varied across runs and showed no consistent reduction.
+
+| Median | 0.5.1 | Development |
+| --- | ---: | ---: |
+| Capture thread · million cycles/s | 44.4 | 28.6 |
+| Total CPU | 0.52% | 0.54% |
+| Total CPU range | 0.46–0.86% | 0.40–0.58% |
+| Scene FPS | 1019.88 | 1017.52 |
+| Received video frames | 1800 | 1800 |
+
+[CPU measurements](docs/cpu-033ea2c.json) · [Method and limitations](docs/PERFORMANCE.md#development-cpu-test)
+
 ### Exclusive fullscreen · 0.5.1
 
 | Median | No capture | Phoenix Live 0.5.1 | OBS 33.0.3 |

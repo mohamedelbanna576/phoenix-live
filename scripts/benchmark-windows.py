@@ -339,11 +339,19 @@ def collect_race(fixture, workdir, warmup, duration, proc=None, sink=None):
     """Score uncapped application Present intervals, never a windowed fallback."""
     times = workdir / "present-ms.txt"
     with times.open("w") as out:
-        game = subprocess.Popen([str(fixture), "--race", str(warmup + duration + 2)], stdout=out)
+        game = subprocess.Popen([str(fixture), "--race", str(warmup + duration + 9)], stdout=out)
         try:
+            # On Windows, directory metadata can lag a flushed write until the
+            # writer closes. Read the fixture's READY marker directly.
+            def ready_marker():
+                with times.open("rb") as stream:
+                    return stream.read(5) == b"READY"
+
             launched = time.perf_counter()
             while time.perf_counter() < launched + 4 and game.poll() is None:
                 time.sleep(0.25)
+                if ready_marker():
+                    break
                 window = find_window_for_pid(game.pid)
                 if not window:
                     continue
@@ -353,10 +361,10 @@ def collect_race(fixture, workdir, warmup, duration, proc=None, sink=None):
                 user = ctypes.windll.user32
                 user.SetForegroundWindow(window)
             while time.perf_counter() < launched + 10 and game.poll() is None:
-                if times.stat().st_size:
+                if ready_marker():
                     break
                 time.sleep(0.01)
-            if game.poll() is None and not times.stat().st_size:
+            if game.poll() is None and not ready_marker():
                 raise RuntimeError("DXGI renderer did not become ready")
             if game.poll() is None:
                 time.sleep(warmup)
@@ -369,7 +377,9 @@ def collect_race(fixture, workdir, warmup, duration, proc=None, sink=None):
             else:
                 time.sleep(duration)
                 result = {}
-            if game.wait(timeout=12):
+            if game.poll() is not None:
+                raise RuntimeError("Fixture ended before measurement finished")
+            if game.wait(timeout=15):
                 raise RuntimeError(f"Exclusive presentation interrupted ({game.returncode})")
         finally:
             if game.poll() is None:

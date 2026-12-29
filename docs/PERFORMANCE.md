@@ -1,5 +1,28 @@
 # Phoenix Live vs OBS Studio on Windows
 
+## Development CPU test
+
+We compared the 0.5.1 executable with Windows build `033ea2c` using the exclusive DXGI scene below. The [raw results](cpu-033ea2c.json) include both executable hashes. Each build completed three 30-second windows after 12 seconds of warm-up. One interrupted baseline warm-up was repeated. All six streams delivered 1,800 frames with 150 verified game samples each.
+
+The capture thread used a median of 28.6 million cycles per second, down from 44.4 million. We sampled its Windows thread cycle counter at both ends of each window. Clock speeds and scheduling affect this metric. Median process-tree CPU across 20 logical processors went from 0.52% to 0.54%. These runs do not establish a reduction in total CPU.
+
+Windows now holds the duplicated GPU frame until the next acquisition and releases it on shutdown. Hidden previews poll GPU counters and device lists every five seconds while microphone failover checks continue each second. Preview copies also skip a redundant buffer clear.
+
+For file playback, two runs per build with the same MJPEG input averaged about 1.94% total CPU for each build. An exploratory H.264 input run used 1.17% with higher GPU engine time. Changing the input codec is a separate trade-off.
+
+### Battery spot check
+
+One further 30-second run per app on battery, using the same laptop and the same 1080p60 target. These measurements are separate from the three-run medians. The first attempt continued counting after the fixture closed. We discarded it and extended the fixture lifetime for both apps. Each received stream passed all 150 checks for the car, with no freeze of 500 ms or longer.
+
+| Metric | Development | OBS 33.0.3 |
+| --- | ---: | ---: |
+| Total CPU | 1.79% | 4.38% |
+| Single logical processor | 35.8% | 87.6% |
+| Private memory | 253.5 MiB | 378.2 MiB |
+| Scene FPS | 396.7 | 630.13 |
+| 1% low | 81.57 | 147.79 |
+| Stream frames | 1800 | 1800 |
+
 ## Exclusive fullscreen · 0.5.1 · 29 December 2026
 
 | Median | No capture | Phoenix Live 0.5.1 | OBS 33.0.3 |

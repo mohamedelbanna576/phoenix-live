@@ -544,6 +544,11 @@ h2 {
 .race-version { font: 500 13px var(--pixel); letter-spacing: .055em; color: var(--accent); }
 .race-heading h2 { margin: 18px 0; }
 .race-heading p { color: var(--text); }
+.cpu-test { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 22px; }
+.cpu-test h3 { margin: 0; font-size: 17px; }
+.cpu-test strong { display: block; margin-block: 12px; color: var(--accent); font: 500 clamp(30px, 4vw, 44px)/1.15 var(--pixel); }
+.cpu-test p { margin: 8px 0 0; font-size: 15px; line-height: 1.55; }
+.cpu-test .method { font-size: 13px; }
 .race-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .race-table th, .race-table td {
   font-size: clamp(13px, 1.5vw, 16px);
