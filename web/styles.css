@@ -572,7 +572,12 @@ h2 {
   background: var(--off);
 }
 
+.bench-details {
+  margin-top: 20px;
+}
+
 .bench-link {
+  cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 4px;
 }
