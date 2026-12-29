@@ -4,6 +4,17 @@ All notable changes to Phoenix Live will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] — 2026-12-29
+
+### Changed
+- Keep eligible Windows fullscreen frames on the GPU. An unmodified, opaque, full-size game layer can now go directly to the encoder.
+- Limit Eco Preview to 30 fps during streaming and recording while retaining the selected output frame rate.
+- Start the bitrate worker only when dynamic bitrate or Enhanced Broadcasting needs it.
+
+### Fixed
+- Align Windows file playback and fullscreen capture with the compositor clock to reduce repeated frames.
+- Pace hidden media playback and recycle expired render surfaces sooner.
+
 ## [0.5.0] — 2026-12-17
 
 ### Added

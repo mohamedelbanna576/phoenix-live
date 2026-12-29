@@ -119,7 +119,7 @@ static int race(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* 
 int main(int argc, char** argv) {
     SetProcessDPIAware();
     const int width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
-    HWND window = CreateWindowExW(0, L"STATIC", L"Phoenix DXGI fixture", WS_POPUP | WS_VISIBLE,
+    HWND window = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Phoenix DXGI fixture", WS_POPUP | WS_VISIBLE,
                                   0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!window) return 1;
     DXGI_SWAP_CHAIN_DESC desc{};

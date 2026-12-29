@@ -669,14 +669,26 @@ impl D3dCompositor {
     ) -> Result<(PixelBuffer, Option<PixelBuffer>)> {
         ensure!(!self.studio.is_device_removed(), "D3D11 device removed");
         let (ow, oh) = ((out_size.0.max(2) & !1), (out_size.1.max(2) & !1));
-        let rt = self.rt_pool.acquire_bgra_rt(&self.studio, ow, oh)?;
-        self.draw_layers_into(
-            rt.rtv().context("missing RTV")?,
-            layers,
-            canvas,
-            (ow, oh),
-        )?;
-        let program = PixelBuffer::new_gpu_bgra(rt, true);
+        // Keep the captured surface alive through encoding. A single, unmodified
+        // fullscreen BGRA source is already in the exact format the encoder needs.
+        let program = if let [layer] = layers
+            && let GpuLayerSource::Frame(frame) = &layer.source
+            && canvas == (ow, oh)
+            && layer.x == 0.0 && layer.y == 0.0
+            && layer.w == ow as f32 && layer.h == oh as f32
+            && layer.opacity == 1.0 && layer.region == [0.0, 0.0, 1.0, 1.0]
+            && layer.rotation_deg == 0.0 && !layer.flip_h && !layer.flip_v
+            && layer.shape.is_none() && !layer.filters.has_color_fx()
+            && layer.filters.sharpen == 0.0 && layer.filters.key_mode == 0
+            && frame.is_opaque() && (frame.width(), frame.height()) == (ow as usize, oh as usize)
+            && frame.gpu_bgra().is_some_and(|tex| tex.device().same_device(&self.studio))
+        {
+            (*frame).clone()
+        } else {
+            let rt = self.rt_pool.acquire_bgra_rt(&self.studio, ow, oh)?;
+            self.draw_layers_into(rt.rtv().context("missing RTV")?, layers, canvas, (ow, oh))?;
+            PixelBuffer::new_gpu_bgra(rt, true)
+        };
         let preview = match preview_size {
             Some((pw, ph)) => Some(self.downscale_to_cpu_preview_mode(&program, pw, ph, false)?),
             None => None,
@@ -1620,6 +1632,26 @@ mod tests {
         assert!(prog.is_gpu());
         let prev = prev.unwrap();
         assert_eq!((prev.width(), prev.height()), (64, 32));
+
+        let mut direct = GpuLayer {
+            source: GpuLayerSource::Frame(&prog),
+            x: 0.0, y: 0.0, w: 128.0, h: 64.0, opacity: 1.0,
+            region: [0.0, 0.0, 1.0, 1.0],
+            rotation_deg: 0.0, flip_h: false, flip_v: false,
+            shape: None, filters: GpuLayerFilters::default(),
+        };
+        let mut render = |l: &GpuLayer<'_>| -> Result<bool> {
+            Ok(comp.render_program(std::slice::from_ref(l), (128, 64), (128, 64), None)?.0.ptr_eq(&prog))
+        };
+        assert!(render(&direct)?);
+        direct.flip_h = true;
+        assert!(!render(&direct)?);
+        direct.flip_h = false;
+        direct.filters.brightness = 0.1;
+        assert!(!render(&direct)?);
+        direct.filters.brightness = 0.0;
+        direct.region[0] = 0.25;
+        assert!(!render(&direct)?);
 
         // Verify background pixel (4, 4) is close to 0x1040C0 (BGRA = 0xC0, 0x40, 0x10, 0xFF)
         let bgra = prog.bgra();

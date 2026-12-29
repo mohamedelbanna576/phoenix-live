@@ -136,11 +136,14 @@ impl FullscreenCapture {
             self.bound = game_window(&enumerate_game_windows(true), executable, title);
         }
         let Some((id, pid)) = self.bound else { return self.suspend(slot) };
-        if window_pid(id) != pid {
-            self.bound = None;
+        // fullscreen_output already checks ownership on success. Only query
+        // again on failure to distinguish a restart from a temporary focus loss.
+        let Some(display) = fullscreen_output(id, pid) else {
+            if window_pid(id) != pid {
+                self.bound = None;
+            }
             return self.suspend(slot);
-        }
-        let Some(display) = fullscreen_output(id, pid) else { return self.suspend(slot) };
+        };
         let Some((_, capture)) = self.session.as_mut().filter(|(current, _)| current == &display) else {
             // Allow a newly foreground swap chain to present before sampling.
             slot.clear_live_frame();
@@ -157,7 +160,16 @@ impl FullscreenCapture {
             DisplayCapture::Unchanged => {}
             DisplayCapture::Unavailable => slot.clear_live_frame(),
         }
-        Duration::from_secs_f64(1.0 / fps.clamp(1, 60) as f64)
+        // Align capture halfway between render ticks. Relative sleeps otherwise
+        // accumulate scheduler jitter and occasionally race the compositor.
+        let now = Instant::now();
+        let (_, tick, next) = super::sys::video_ticks(now, fps.clamp(1, 60));
+        let period = next - tick;
+        let mut deadline = tick + period / 2;
+        if deadline <= now + period / 4 {
+            deadline += period;
+        }
+        deadline - now
     }
 }
 
@@ -235,10 +247,10 @@ impl ScreenCapture {
                     if *fullscreen {
                         let mut game = FullscreenCapture::default();
                         while !stop.load(Ordering::Relaxed) {
-                            let started = Instant::now();
                             let delay = game.tick(executable, title, *cursor, &slot, active.as_deref(),
                                 (max_w_live.load(Ordering::Relaxed), max_h_live.load(Ordering::Relaxed)),
                                 fps_live.load(Ordering::Relaxed));
+                            let started = Instant::now();
                             while !stop.load(Ordering::Relaxed) && started.elapsed() < delay {
                                 std::thread::sleep(delay.saturating_sub(started.elapsed()).min(Duration::from_millis(40)));
                             }

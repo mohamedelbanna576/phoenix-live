@@ -452,7 +452,7 @@ def run_phoenix(phoenix_exe: Path, workdir: Path, warmup: int, duration: int, fp
         "active_scene": 201,
         "ui": {"language": "English"},
         "check_updates": False,
-        "last_version": "0.5.0",
+        "last_version": "0.5.1",
     }
     if fixture:
         sources = cfg["scenes"][0]["sources"]
@@ -693,13 +693,18 @@ def summarize(root: Path, warmup: int, duration: int) -> dict:
         number, app = path.parent.name.split("-")
         metrics = json.loads(path.read_text())
         metrics.pop("frames", None)  # FFmpeg progress also includes setup and warm-up.
+        if app == "none":
+            runs.append({"run": int(number), "app": app, **metrics})
+            continue
         if "end_frame" in metrics:
             metrics.update(verify_race(path.parent / "received.flv", metrics.pop("end_frame"), duration))
         else:
             metrics.update(verify_output(path.parent / "received.flv", warmup, duration))
         runs.append({"run": int(number), "app": app, **metrics})
     summary = {}
-    for app in ("phoenix", "obs"):
+    for app in ("phoenix", "obs", "none"):
+        if app == "none" and not any(r["app"] == app for r in runs):
+            continue
         group = [run for run in runs if run["app"] == app]
         if not group:
             raise ValueError(f"No results for {app}")
@@ -715,6 +720,16 @@ def digest(path: Path) -> str:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             value.update(block)
     return value.hexdigest()
+
+
+def benchmark_order(rounds, race):
+    for index in range(rounds):
+        # Distribute baseline samples across the start and end of the test.
+        if race and index % 3 == 0:
+            yield "none"
+        yield from (("phoenix", "obs") if index % 2 == 0 else ("obs", "phoenix"))
+        if race and index % 3 != 0:
+            yield "none"
 
 
 def main():
@@ -745,25 +760,22 @@ def main():
     with tempfile.TemporaryDirectory(prefix="phoenix-bench-") as temp:
         root = Path(temp).resolve()
         obs = portable_obs(installed, root)
-        if fixture:
-            baseline = collect_race(fixture, root, args.warmup, args.duration)
-        else:
+        if not fixture:
             prepare_clip(root, args.warmup + args.duration + 20, args.fps)
-        pair = [("phoenix", run_phoenix, phoenix), ("obs", run_obs, obs)]
-        number = 0
-        for index in range(args.rounds):
-            for name, run, exe in (pair if index % 2 == 0 else reversed(pair)):
-                number += 1
-                work = root / f"{number}-{name}"
-                work.mkdir()
-                options = {"hw_decode": args.obs_hw_decode} if name == "obs" else {"eco_preview": args.eco_preview}
-                result = run(exe, work, args.warmup, args.duration, args.fps, fixture, **options)
-                (work / "stats.json").write_text(json.dumps(result))
-                time.sleep(4)
+        order = benchmark_order(args.rounds, bool(fixture))
+        for number, name in enumerate(order, 1):
+            work = root / f"{number}-{name}"
+            work.mkdir()
+            if name == "none":
+                result = collect_race(fixture, work, args.warmup, args.duration)
+            elif name == "obs":
+                result = run_obs(obs, work, args.warmup, args.duration, args.fps, fixture, args.obs_hw_decode)
+            else:
+                result = run_phoenix(phoenix, work, args.warmup, args.duration, args.fps, fixture, args.eco_preview)
+            (work / "stats.json").write_text(json.dumps(result))
+            time.sleep(3 if fixture else 4)
         report = summarize(root, args.warmup, args.duration)
         report.update(fps=args.fps, eco_preview=args.eco_preview, obs_hw_decode=args.obs_hw_decode)
-        if fixture:
-            report["no_capture"] = baseline
         assets = [fixture] if fixture else [root / "clip.avi", OVERLAY_IMG]
         report["sha256"] = {file.name: digest(file) for file in [phoenix, obs, *assets]}
         if args.quality:
