@@ -585,6 +585,9 @@ impl Compositor {
             self.last_render = Some((keys, (dw, dh), norm_preview, buffer.clone(), preview.clone()));
             return Some(PendingRender { buffer, preview });
         }
+        // A cache miss invalidates the old entry. Let the texture pool reuse
+        // its surface before rendering, unless another consumer still owns it.
+        self.last_render = None;
         self.recover_gpu_if_removed();
         if self.gpu.is_some() {
             let gpu_layers = to_gpu_layers(layers);

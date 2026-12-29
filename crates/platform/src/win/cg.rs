@@ -1,6 +1,7 @@
 //! Windows displays, windows, GDI screen/window capture, and text rasterization.
 
-use super::cv::{BytesPool, PixelBuffer};
+use super::cv::{BytesPool, GpuTexturePool, PixelBuffer};
+use super::d3d_device::{D3dStudioDevice, gpu_acceleration_enabled};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -328,20 +329,22 @@ struct DxgiDuplicator {
     _device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     dupl: IDXGIOutputDuplication,
-    staging: ID3D11Texture2D,
+    staging: Option<ID3D11Texture2D>,
+    gpu: Option<(Arc<D3dStudioDevice>, Arc<GpuTexturePool>)>,
     width: u32,
     height: u32,
     has_frame: bool,
 }
 
 enum DxgiOutcome {
+    Resident(PixelBuffer),
     Pixels(u32, u32, Vec<u8>),
     Unchanged,
     NotReady,
 }
 
 impl DxgiDuplicator {
-    fn open(target_device: &str) -> Option<Self> {
+    fn open(target_device: &str, prefer_gpu: bool) -> Option<Self> {
         // SAFETY: Enumerates DXGI adapters/outputs and creates a D3D11 device + OutputDuplication on the matching display.
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
@@ -362,57 +365,58 @@ impl DxgiDuplicator {
                     let Ok(adapter) = adapter1.cast::<IDXGIAdapter>() else {
                         return None;
                     };
-                    let levels = [D3D_FEATURE_LEVEL_11_0];
-                    let mut device: Option<ID3D11Device> = None;
-                    let mut ctx: Option<ID3D11DeviceContext> = None;
-                    if D3D11CreateDevice(
-                        &adapter,
-                        D3D_DRIVER_TYPE_UNKNOWN,
-                        HMODULE::default(),
-                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                        Some(&levels),
-                        D3D11_SDK_VERSION,
-                        Some(&mut device),
-                        None,
-                        Some(&mut ctx),
-                    )
-                    .is_err()
-                    {
-                        return None;
-                    }
-                    let (Some(device), Some(ctx)) = (device, ctx) else {
-                        return None;
-                    };
-                    let Ok(dupl) = output1.DuplicateOutput(&device) else {
-                        return None;
+                    // Duplicate directly on the compositor device when the monitor belongs
+                    // to it. Hybrid laptops and unsupported drivers keep the dedicated path.
+                    let shared = prefer_gpu.then(|| D3dStudioDevice::shared().ok()).flatten()
+                        .and_then(|studio| {
+                            let luid = adapter1.GetDesc1().ok()?.AdapterLuid;
+                            let id = ((luid.HighPart as u64) << 32) | u64::from(luid.LowPart);
+                            if studio.adapter_luid() != id { return None; }
+                            let dupl = output1.DuplicateOutput(studio.device()).ok()?;
+                            Some((studio, dupl))
+                        });
+                    let (device, ctx, dupl, gpu) = if let Some((studio, dupl)) = shared {
+                        log::info!("DXGI GPU-resident fullscreen capture on {}", studio.adapter_name());
+                        (studio.device().clone(), studio.context().clone(), dupl,
+                         Some((studio, GpuTexturePool::new(2))))
+                    } else {
+                        let levels = [D3D_FEATURE_LEVEL_11_0];
+                        let mut device: Option<ID3D11Device> = None;
+                        let mut ctx: Option<ID3D11DeviceContext> = None;
+                        if D3D11CreateDevice(
+                            &adapter,
+                            D3D_DRIVER_TYPE_UNKNOWN,
+                            HMODULE::default(),
+                            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                            Some(&levels),
+                            D3D11_SDK_VERSION,
+                            Some(&mut device),
+                            None,
+                            Some(&mut ctx),
+                        )
+                        .is_err()
+                        {
+                            return None;
+                        }
+                        let (Some(device), Some(ctx)) = (device, ctx) else {
+                            return None;
+                        };
+                        let Ok(dupl) = output1.DuplicateOutput(&device) else {
+                            return None;
+                        };
+                        (device, ctx, dupl, None)
                     };
                     let r = desc.DesktopCoordinates;
                     let width = (r.right - r.left).max(1) as u32;
                     let height = (r.bottom - r.top).max(1) as u32;
-                    let tex_desc = D3D11_TEXTURE2D_DESC {
-                        Width: width,
-                        Height: height,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                        Usage: D3D11_USAGE_STAGING,
-                        BindFlags: 0,
-                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                        MiscFlags: 0,
-                    };
-                    let mut staging: Option<ID3D11Texture2D> = None;
-                    if device.CreateTexture2D(&tex_desc, None, Some(&mut staging)).is_err() {
-                        return None;
-                    }
-                    let staging = staging?;
                     log::info!("DXGI Desktop Duplication active for {name} ({width}x{height})");
                     return Some(Self {
                         device_name: name,
                         _device: device,
                         ctx,
                         dupl,
-                        staging,
+                        staging: None,
+                        gpu,
                         width,
                         height,
                         has_frame: false,
@@ -424,7 +428,7 @@ impl DxgiDuplicator {
     }
 
     fn capture(&mut self, max_w: u32, max_h: u32, pool: &Arc<BytesPool>) -> Result<DxgiOutcome, ()> {
-        // SAFETY: Acquires a frame from IDXGIOutputDuplication, copies to CPU-readable staging texture, and releases frame.
+        // SAFETY: Copy the borrowed frame before ReleaseFrame. Never publish the borrowed resource.
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
@@ -451,10 +455,36 @@ impl DxgiDuplicator {
                 if desc.Width != self.width || desc.Height != self.height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
                     return None;
                 }
-                self.ctx.CopyResource(&self.staging, &tex);
+                if let Some((studio, pool)) = &self.gpu
+                    && let Ok(frame) = pool.acquire_bgra_rt(studio, self.width, self.height)
+                {
+                    let _guard = studio.lock_context();
+                    self.ctx.CopyResource(frame.texture(), &tex);
+                    self.has_frame = true;
+                    return Some(DxgiOutcome::Resident(PixelBuffer::new_gpu_bgra(frame, true)));
+                }
+                // No staging allocation or CPU synchronization on the fast path.
+                if self.staging.is_none() {
+                    let tex_desc = D3D11_TEXTURE2D_DESC {
+                        Width: self.width,
+                        Height: self.height,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                    };
+                    self._device.CreateTexture2D(&tex_desc, None, Some(&mut self.staging)).ok()?;
+                }
+                let staging = self.staging.as_ref()?;
+                let _guard = self.gpu.as_ref().map(|(studio, _)| studio.lock_context());
+                self.ctx.CopyResource(staging, &tex);
 
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+                self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
                 let (w, h) = (self.width as usize, self.height as usize);
                 let (dst_w, dst_h) = fit_dimensions(self.width, self.height, max_w.max(64), max_h.max(64));
                 let (dw, dh) = (dst_w as usize, dst_h as usize);
@@ -487,7 +517,7 @@ impl DxgiDuplicator {
                 } else {
                     None
                 };
-                self.ctx.Unmap(&self.staging, 0);
+                self.ctx.Unmap(staging, 0);
                 buf
             })();
 
@@ -560,14 +590,16 @@ impl DisplayCapturer {
 
         let try_dxgi = self.dxgi_retry_at.is_none_or(|at| Instant::now() >= at);
         if try_dxgi {
+            let prefer_gpu = !allow_gdi && !cursor && (want_w, want_h) == (display.width, display.height)
+                && gpu_acceleration_enabled();
             let needs_open = self.dxgi.as_ref().is_none_or(|d| {
-                !d.device_name.eq_ignore_ascii_case(&display.uuid)
+                (!prefer_gpu && d.gpu.is_some()) || !d.device_name.eq_ignore_ascii_case(&display.uuid)
                     || d.width != display.width
                     || d.height != display.height
             });
             if needs_open {
                 self.dxgi = None;
-                self.dxgi = DxgiDuplicator::open(&display.uuid);
+                self.dxgi = DxgiDuplicator::open(&display.uuid, prefer_gpu);
                 if self.dxgi.is_none() {
                     log::warn!("DXGI Desktop Duplication unavailable for {}", display.uuid);
                     self.dxgi_retry_at = Some(Instant::now() + Duration::from_millis(if allow_gdi { 5000 } else { 500 }));
@@ -577,6 +609,7 @@ impl DisplayCapturer {
             }
             if let Some(dxgi) = self.dxgi.as_mut() {
                 match dxgi.capture(max_w, max_h, &self.bytes_pool) {
+                    Ok(DxgiOutcome::Resident(frame)) => return DisplayCapture::Frame(frame),
                     Ok(DxgiOutcome::Pixels(dw, dh, mut pixels)) => {
                         if cursor {
                             let cur = current_cursor_state(display);

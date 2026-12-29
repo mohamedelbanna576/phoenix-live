@@ -309,6 +309,7 @@ pub enum FrameHealth {
 /// Se publica al cambiar los codificadores. El hilo de composición sólo lee
 /// esta instantánea mientras se prepara otra sesión de VideoToolbox.
 struct RenderSession {
+    needs_bitrate_worker: bool,
     encoders: enhanced_session::CanvasEncoders,
     started: Instant,
 }
@@ -408,6 +409,8 @@ impl Inner {
     /// Llamar con el cerrojo de sesión tomado para publicar los cambios en orden.
     fn publish_encoders(&self, session: Option<&Session>) {
         let next = session.filter(|s| !s.is_empty()).map(|s| Arc::new(RenderSession {
+            needs_bitrate_worker: s.enhanced.is_some()
+                || s.pipelines.iter().flatten().any(|p| p.governor.is_some()),
             encoders: s.canvas_encoders(),
             started: s.started,
         }));
@@ -585,29 +588,10 @@ impl Engine {
             compositor_thread: Mutex::new(None),
             enhanced: enhanced_session::Shared::default(),
         });
-        // VideoToolbox puede tardar en aplicar un bitrate. El compositor sólo
-        // avisa al hilo de control y nunca espera a que termine ese ajuste.
-        let (adapt_tx, adapt_rx) = crossbeam_channel::bounded(1);
-        let weak = Arc::downgrade(&inner);
-        std::thread::Builder::new()
-            .name("phoenix-live-bitrate".into())
-            .spawn(move || {
-                let mut next_revive = Instant::now();
-                while adapt_rx.recv().is_ok() {
-                    let Some(inner) = weak.upgrade() else { break };
-                    let now = Instant::now();
-                    adapt_bitrate(&inner, now);
-                    if now >= next_revive {
-                        next_revive = now + Duration::from_secs(1);
-                        Engine { inner }.revive_enhanced();
-                    }
-                }
-            })
-            .expect("spawn bitrate thread");
         let weak = Arc::downgrade(&inner);
         let handle = std::thread::Builder::new()
             .name("phoenix-live-compositor".into())
-            .spawn(move || compositor_loop(weak, adapt_tx))
+            .spawn(move || compositor_loop(weak))
             .expect("spawn compositor thread");
         *inner.compositor_thread.lock() = Some(handle);
         let engine = Self { inner };
@@ -1924,7 +1908,31 @@ impl LiveActivity {
     }
 }
 
-fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
+fn start_bitrate_worker(weak: Weak<Inner>) -> crossbeam_channel::Sender<()> {
+    // VideoToolbox puede tardar en aplicar un bitrate. El compositor sólo
+    // avisa al hilo de control y nunca espera a que termine ese ajuste.
+    let (adapt_tx, adapt_rx) = crossbeam_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("phoenix-live-bitrate".into())
+        .spawn(move || {
+            let mut next_revive = Instant::now();
+            while adapt_rx.recv().is_ok() {
+                let Some(inner) = weak.upgrade() else { break };
+                let now = Instant::now();
+                adapt_bitrate(&inner, now);
+                if now >= next_revive {
+                    next_revive = now + Duration::from_secs(1);
+                    Engine { inner }.revive_enhanced();
+                }
+            }
+        })
+        .expect("spawn bitrate thread");
+    adapt_tx
+}
+
+fn compositor_loop(weak: Weak<Inner>) {
+    let mut adapt_tx = None;
+    let mut deferred_preview = [false; 2];
     // The compositor processes and can release Media Foundation transforms created on another thread.
     #[cfg(target_os = "windows")]
     let _com = platform::audio_win::ComGuard::init();
@@ -2185,7 +2193,14 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                     || was_live[i] != is_live[i] || (encoder.is_some() && outputs[i].is_none())
                     || comp.waiting_for_images() || comp.has_fresh_images()
                     || comp.animating() || comp.needs_chat_settle() || feeds_changed[i];
-                let preview_changed = wants_preview && (!was_preview[i] || preview_size[i] != last_preview_size[i]);
+                // Only throttle preview readback. The encoder and source visibility still
+                // advance on every tick. Deliver a deferred final change even if motion stops.
+                let resized = !was_preview[i] || preview_size[i] != last_preview_size[i];
+                let due = !video.eco_preview || fps <= 30 || encoder.is_none() || resized
+                    || (index * 30 / u64::from(fps) != index.saturating_sub(1) * 30 / u64::from(fps));
+                let preview_changed = wants_preview && due && (resized || deferred_preview[i]);
+                deferred_preview[i] = wants_preview && !due && (rerender || deferred_preview[i]);
+                let wants_preview = wants_preview && due;
                 if rerender || preview_changed {
                     if encoder.is_some() {
                         if rerender {
@@ -2362,7 +2377,10 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             fps_frames = 0;
         }
         let now = Instant::now();
-        if any_live && now >= next_adapt {
+        if !session.as_ref().is_some_and(|s| s.needs_bitrate_worker) {
+            adapt_tx = None;
+        } else if any_live && now >= next_adapt {
+            let adapt_tx = adapt_tx.get_or_insert_with(|| start_bitrate_worker(weak.clone()));
             next_adapt = now + ADAPT_INTERVAL;
             let _ = adapt_tx.try_send(());
         }
